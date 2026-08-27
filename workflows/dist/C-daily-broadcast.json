@@ -1,0 +1,559 @@
+{
+  "name": "C — Daily Broadcast (07:00 Africa/Algiers)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "triggerAtHour": 7,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "c01-schedule",
+      "name": "Daily at 07:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1120,
+        300
+      ],
+      "notes": "Fires in the workflow timezone, which is pinned to Africa/Algiers in settings. n8n Cloud defaults to UTC — leaving that unset would send the report at 08:00 local in winter."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- The distinct combinations that actually need generating.\n-- This is what keeps the LLM bill flat: 500 subscribers across 6 cities and\n-- 2 languages still cost at most 12 generations, not 500.\nSELECT DISTINCT location_id, language_code, activity_profile\nFROM subscribers\nWHERE active = TRUE\n  AND location_id IS NOT NULL\nORDER BY location_id, language_code, activity_profile;",
+        "options": {}
+      },
+      "id": "c02-targets",
+      "name": "Get Generation Targets",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -900,
+        300
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_WITH_POSTGRES_CREDENTIAL_ID",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c03-cond",
+              "leftValue": "={{ $json.location_id }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "exists",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "looseTypeValidation": true
+        }
+      },
+      "id": "c03-any",
+      "name": "Any Subscribers?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 2,
+        "options": {}
+      },
+      "id": "c04-genbatch",
+      "name": "Generation Batches",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -460,
+        220
+      ],
+      "notes": "Paced against the Gemini free tier (~10-15 requests/minute). Batch size and delay come from config/runtime.json."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Shape each target into the input Workflow B expects. Workflow B's trigger\n// is passthrough, so this item is what it receives verbatim.\n\nreturn $input.all().map((item) => ({\n  json: {\n    chat_id: null,\n    location_id: item.json.location_id,\n    language: item.json.language_code,\n    activity_profile: item.json.activity_profile,\n    request_type: 'scheduled'\n  }\n}));"
+      },
+      "id": "c05-prepare",
+      "name": "Prepare Generation Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -240,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_WORKFLOW_B_ID",
+          "mode": "id"
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "c06-generate",
+      "name": "Generate Report",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        -20,
+        320
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "Workflow B writes the report to marine_reports. One failed location must not stop the other five from being delivered, so errors continue."
+    },
+    {
+      "parameters": {
+        "amount": 5,
+        "unit": "seconds"
+      },
+      "id": "c07-genwait",
+      "name": "Pace LLM Calls",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        200,
+        320
+      ],
+      "webhookId": "b6d2a7c4-3f61-4a1e-9c8d-1f2e3a4b5c6d"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Subscribers joined to the report they should receive.\n-- The NOT EXISTS clause makes a re-run safe: anyone already sent today's\n-- scheduled message is skipped rather than messaged twice.\nSELECT\n  s.id              AS subscriber_id,\n  s.telegram_chat_id,\n  s.language_code,\n  s.location_id,\n  r.id              AS marine_report_id,\n  r.message_html,\n  r.source_data_status,\n  r.provider_name\nFROM subscribers s\nJOIN marine_reports r\n  ON  r.location_id      = s.location_id\n  AND r.language_code    = s.language_code\n  AND r.activity_profile = s.activity_profile\n  AND r.forecast_date    = $1::date\nWHERE s.active = TRUE\n  AND s.location_id IS NOT NULL\n  AND NOT EXISTS (\n    SELECT 1 FROM report_deliveries d\n    WHERE d.subscriber_id = s.id\n      AND d.report_date   = $1::date\n      AND d.request_type  = 'scheduled'\n  );",
+        "options": {
+          "queryReplacement": "={{ [ $now.setZone('Africa/Algiers').toFormat('yyyy-MM-dd') ] }}"
+        }
+      },
+      "id": "c08-recipients",
+      "name": "Get Recipients",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -240,
+        100
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_WITH_POSTGRES_CREDENTIAL_ID",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "batchSize": 20,
+        "options": {}
+      },
+      "id": "c09-sendbatch",
+      "name": "Send Batches",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -20,
+        100
+      ],
+      "notes": "Telegram tolerates roughly 30 messages/second overall but is far happier below it."
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_chat_id }}",
+        "text": "={{ $json.message_html }}",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "disable_web_page_preview": true,
+          "appendAttribution": false
+        }
+      },
+      "id": "c10-send",
+      "name": "Send Report",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        420,
+        100
+      ],
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "notes": "Errors continue so one blocked chat cannot abort the broadcast. Classification happens in the next node.",
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_TELEGRAM_CREDENTIAL_ID",
+          "name": "Marine Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Classify each send so the delivery log records what actually happened, and\n// so the one error that justifies deactivating a subscriber is separated from\n// the many that do not.\n\nconst recipients = $('Send Batches').all();\n\nreturn $input.all().map((item, i) => {\n  const source = recipients[i] ? recipients[i].json : {};\n  const result = item.json || {};\n  const errorText = result.error\n    ? (typeof result.error === 'string' ? result.error : JSON.stringify(result.error))\n    : (result.message && result.ok === false ? String(result.message) : null);\n\n  // Telegram returns 403 with this description when a user blocks the bot or\n  // deletes the chat. It is the ONLY signal that deactivates a subscriber -\n  // a timeout or a 500 must never cost someone their subscription.\n  const blocked = Boolean(errorText && /bot was blocked by the user|user is deactivated|chat not found/i.test(errorText));\n\n  return {\n    json: {\n      subscriber_id: source.subscriber_id,\n      telegram_chat_id: source.telegram_chat_id,\n      marine_report_id: source.marine_report_id,\n      source_data_status: source.source_data_status || 'unknown',\n      provider_name: source.provider_name || null,\n      report_date: $now.setZone('Africa/Algiers').toFormat('yyyy-MM-dd'),\n      request_type: 'scheduled',\n      delivery_status: errorText ? (blocked ? 'blocked' : 'failed') : 'sent',\n      telegram_message_id: result.message_id || null,\n      error_message: errorText ? errorText.slice(0, 500) : null,\n      should_deactivate: blocked\n    }\n  };\n});"
+      },
+      "id": "c11-classify",
+      "name": "Classify Delivery",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        640,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO report_deliveries (\n  subscriber_id, marine_report_id, report_date, request_type,\n  delivery_status, telegram_message_id, provider_name, source_data_status, error_message\n) VALUES ($1::bigint, $2::bigint, $3::date, $4, $5, $6::bigint, $7, $8, $9)\nON CONFLICT DO NOTHING;",
+        "options": {
+          "queryReplacement": "={{ [$json.subscriber_id, $json.marine_report_id, $json.report_date, $json.request_type, $json.delivery_status, $json.telegram_message_id, $json.provider_name, $json.source_data_status, $json.error_message] }}"
+        }
+      },
+      "id": "c12-log",
+      "name": "Log Delivery",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        860,
+        100
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_WITH_POSTGRES_CREDENTIAL_ID",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c13-cond",
+              "leftValue": "={{ $('Classify Delivery').item.json.should_deactivate }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "looseTypeValidation": true
+        }
+      },
+      "id": "c13-blocked",
+      "name": "Bot Blocked?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1080,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Explicit, narrow policy: deactivate ONLY when Telegram says the bot was\n-- blocked, the account is gone, or the chat no longer exists. The account and\n-- its settings are kept so /start can restore delivery.\nUPDATE subscribers SET active = FALSE WHERE id = $1::bigint;",
+        "options": {
+          "queryReplacement": "={{ [ $('Classify Delivery').item.json.subscriber_id ] }}"
+        }
+      },
+      "id": "c14-deactivate",
+      "name": "Deactivate Blocked Chat",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1300,
+        20
+      ],
+      "onError": "continueRegularOutput",
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_WITH_POSTGRES_CREDENTIAL_ID",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 1,
+        "unit": "seconds"
+      },
+      "id": "c15-sendwait",
+      "name": "Pace Sending",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1300,
+        180
+      ],
+      "webhookId": "a1b2c3d4-5e6f-4a7b-8c9d-0e1f2a3b4c5d"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Broadcast summary, written to the execution log for the morning check.\n// Deliberately counts only - no chat IDs, which the spec forbids exposing.\n\nconst deliveries = $('Classify Delivery').all().map((i) => i.json);\nconst count = (status) => deliveries.filter((d) => d.delivery_status === status).length;\n\nreturn [{\n  json: {\n    report_date: $now.setZone('Africa/Algiers').toFormat('yyyy-MM-dd'),\n    reports_generated: $('Prepare Generation Request').all().length,\n    recipients: deliveries.length,\n    sent: count('sent'),\n    failed: count('failed'),\n    blocked: count('blocked'),\n    degraded_reports: deliveries.filter((d) => d.source_data_status !== 'complete').length\n  }\n}];"
+      },
+      "id": "c16-summary",
+      "name": "Broadcast Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        200,
+        100
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "c17-nobody",
+      "name": "No Active Subscribers",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        -460,
+        420
+      ]
+    }
+  ],
+  "connections": {
+    "Daily at 07:00": {
+      "main": [
+        [
+          {
+            "node": "Get Generation Targets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Generation Targets": {
+      "main": [
+        [
+          {
+            "node": "Any Subscribers?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any Subscribers?": {
+      "main": [
+        [
+          {
+            "node": "Generation Batches",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Active Subscribers",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generation Batches": {
+      "main": [
+        [
+          {
+            "node": "Get Recipients",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare Generation Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Generation Request": {
+      "main": [
+        [
+          {
+            "node": "Generate Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Report": {
+      "main": [
+        [
+          {
+            "node": "Pace LLM Calls",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pace LLM Calls": {
+      "main": [
+        [
+          {
+            "node": "Generation Batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Recipients": {
+      "main": [
+        [
+          {
+            "node": "Send Batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Batches": {
+      "main": [
+        [
+          {
+            "node": "Broadcast Summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Report": {
+      "main": [
+        [
+          {
+            "node": "Classify Delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classify Delivery": {
+      "main": [
+        [
+          {
+            "node": "Log Delivery",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Delivery": {
+      "main": [
+        [
+          {
+            "node": "Bot Blocked?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bot Blocked?": {
+      "main": [
+        [
+          {
+            "node": "Deactivate Blocked Chat",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Pace Sending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deactivate Blocked Chat": {
+      "main": [
+        [
+          {
+            "node": "Pace Sending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pace Sending": {
+      "main": [
+        [
+          {
+            "node": "Send Batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Africa/Algiers",
+    "saveManualExecutions": true,
+    "saveExecutionProgress": true,
+    "errorWorkflow": "REPLACE_WITH_ERROR_WORKFLOW_ID"
+  },
+  "pinData": {}
+}

@@ -1,0 +1,148 @@
+{
+  "name": "E — Error Handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "e01-trigger",
+      "name": "On Workflow Error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -680,
+        300
+      ],
+      "notes": "Set as the Error Workflow on A, B and C. Fires once per failed execution."
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── Sanitise before anything is stored or sent ───────────────────────────\n// Error payloads routinely contain the item that failed, which here means a\n// chat ID, a username, or a whole report. The spec forbids putting user\n// identifiers in logs, so the fields worth keeping are copied out explicitly\n// rather than the payload being trimmed - a denylist would eventually miss\n// something.\n\nconst e = $input.first().json || {};\nconst execution = e.execution || {};\nconst workflow = e.workflow || {};\nconst error = execution.error || e.error || {};\n\nconst message = String(error.message || 'Unknown error');\nconst node = error.node || {};\n\n// Strip anything that looks like a bot token or an API key from the text.\nconst redact = (text) => String(text)\n  .replace(/\\b\\d{8,10}:[A-Za-z0-9_-]{30,}\\b/g, '[telegram-token-redacted]')\n  .replace(/\\bAIza[0-9A-Za-z_-]{30,}\\b/g, '[api-key-redacted]')\n  .replace(/(key|token|apikey|api_key|password)=([^&\\s]+)/gi, '$1=[redacted]');\n\nconst endpoint = node.parameters && typeof node.parameters.url === 'string'\n  ? redact(node.parameters.url)\n  : null;\n\nreturn [{\n  json: {\n    workflow_name: workflow.name || 'unknown',\n    node_name: node.name || null,\n    execution_id: execution.id ? String(execution.id) : null,\n    error_message: redact(message).slice(0, 1000),\n    http_status: error.httpCode ? Number(error.httpCode) : null,\n    endpoint,\n    provider_name: endpoint && endpoint.includes('generativelanguage') ? 'google-gemini' : null,\n    model_name: null,\n    thresholds_version: null,\n    occurred_at: $now.setZone('Africa/Algiers').toISO(),\n    last_node_executed: execution.lastNodeExecuted || null\n  }\n}];"
+      },
+      "id": "e02-sanitize",
+      "name": "Sanitize Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -460,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO workflow_errors (\n  workflow_name, node_name, execution_id, error_message,\n  http_status, endpoint, provider_name, model_name, thresholds_version\n) VALUES ($1, $2, $3, $4, $5::int, $6, $7, $8, $9);",
+        "options": {
+          "queryReplacement": "={{ [$json.workflow_name, $json.node_name, $json.execution_id, $json.error_message, $json.http_status, $json.endpoint, $json.provider_name, $json.model_name, $json.thresholds_version] }}"
+        }
+      },
+      "id": "e03-log",
+      "name": "Log Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -240,
+        300
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "notes": "If the database is what failed, the admin notification below still goes out.",
+      "credentials": {
+        "postgres": {
+          "id": "REPLACE_WITH_POSTGRES_CREDENTIAL_ID",
+          "name": "Supabase Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Admin notification. Terse on purpose: enough to know what broke and where,\n// with no user data and no secrets.\n\nconst e = $('Sanitize Error').first().json;\n\nconst lines = [\n  '\\u26a0\\ufe0f <b>Marine bot error</b>',\n  '',\n  'Workflow: ' + e.workflow_name,\n  e.node_name ? 'Node: ' + e.node_name : null,\n  e.http_status ? 'HTTP: ' + e.http_status : null,\n  'Time: ' + e.occurred_at,\n  '',\n  '<code>' + e.error_message.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c])) + '</code>'\n].filter(Boolean);\n\nreturn [{ json: { text: lines.join('\\n') } }];"
+      },
+      "id": "e04-notify",
+      "name": "Build Admin Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -20,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "REPLACE_WITH_ADMIN_CHAT_ID",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "disable_web_page_preview": true,
+          "appendAttribution": false
+        }
+      },
+      "id": "e05-send",
+      "name": "Notify Admin",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        300
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "Set chatId to your own Telegram chat ID. Get it by messaging the bot and reading the execution log of Workflow A.",
+      "credentials": {
+        "telegramApi": {
+          "id": "REPLACE_WITH_TELEGRAM_CREDENTIAL_ID",
+          "name": "Marine Bot"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "On Workflow Error": {
+      "main": [
+        [
+          {
+            "node": "Sanitize Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sanitize Error": {
+      "main": [
+        [
+          {
+            "node": "Log Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Error": {
+      "main": [
+        [
+          {
+            "node": "Build Admin Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Admin Alert": {
+      "main": [
+        [
+          {
+            "node": "Notify Admin",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Africa/Algiers",
+    "saveManualExecutions": true
+  },
+  "pinData": {}
+}

@@ -10,22 +10,30 @@ import { makeFixture, thresholds, algiers, DATE, NOON, loadLiveFixture } from '.
 
 const i18n = JSON.parse(await readFile(new URL('../config/i18n.json', import.meta.url), 'utf8'));
 
-test('gust peak profile measures both magnitude and duration', () => {
+test('gust peak profile measures magnitude, duration and the sustained level', () => {
   const wind = [10, 10, 10, 10];
   const steady = describeGustPeak(wind, [16, 17, 17, 16]);
   assert.ok(steady.factor < 2);
   // A steady wind puts every hour within 10% of the peak - which is exactly the
   // signal that separates a real blow from a one-hour artefact.
   assert.equal(steady.peak_hours, 4);
+  assert.equal(steady.sustained_kmh, 17);
 
   const spike = describeGustPeak([10, 10, 4.7, 10], [15, 15, 51, 15]);
   assert.ok(spike.factor > 10);
   assert.equal(spike.peak_hours, 1);
+  // The lone 51 is excluded from the sustained level; 15 is what the wind
+  // actually held.
+  assert.equal(spike.sustained_kmh, 15);
 });
 
-test('a one-hour gust spike is flagged but never softens the rating', () => {
+test('a one-hour spike caps the day at CAUTION - not GOOD, not AVOID', () => {
   // Modelled on data actually returned for Algiers on 2026-08-27: 4.7 km/h
-  // sustained with a 51.1 km/h gust in a single hour.
+  // sustained with a 51.1 km/h gust in a single hour out of thirteen.
+  //
+  // AVOID for the whole day overstates a single anomalous hour; GOOD would
+  // hide a 27 kt gust. CAUTION plus an explicit note is the honest answer, and
+  // it is the one that keeps the report worth reading.
   const hours = 24;
   const wind = Array.from({ length: hours }, () => 5);
   const gust = Array.from({ length: hours }, () => 12);
@@ -37,21 +45,52 @@ test('a one-hour gust spike is flagged but never softens the rating', () => {
 
   const spikeFlag = r.flags.find((f) => f.code === 'GUST_SPIKE');
   assert.ok(spikeFlag, 'the spike should be identified');
-  assert.equal(spikeFlag.severity, 'info');
+  assert.equal(spikeFlag.severity, 'caution', 'a 27 kt peak must carry weight, not be filed as trivia');
 
-  // The conservative rating must stand: a forecast gust is still a hazard.
-  assert.equal(r.activities.sailing.rating, 'AVOID');
-  assert.ok(r.flags.some((f) => f.code === 'HIGH_WIND'));
+  assert.equal(r.activities.sailing.rating, 'CAUTION');
+  assert.notEqual(r.activities.sailing.rating, 'GOOD');
 
+  // The peak is still the number the user is shown - it is never hidden.
   const msg = renderFallback(r, i18n);
-  assert.match(msg, /brief one-hour spike/i, 'the user should be told the peak is momentary');
+  assert.ok(msg.includes(String(r.metrics.wind.gust_max_kmh)), 'the peak gust must appear in the report');
+  assert.match(msg, /brief one-hour spike/i);
 });
 
-test('a sustained blow is NOT written off as a spike', () => {
+test('a sustained blow is rated on the blow, not written off as a spike', () => {
   const { forecast, marine } = makeFixture({ wind_speed_10m: 40, wind_gusts_10m: 60 });
   const r = buildReport({ forecast, marine, location: algiers, thresholds, date: DATE, now: NOON });
 
   assert.ok(!r.flags.some((f) => f.code === 'GUST_SPIKE'), 'a real gale must not be labelled an artefact');
+  assert.equal(r.activities.sailing.rating, 'AVOID');
+  assert.equal(r.metrics.wind.gust_sustained_kt, r.metrics.wind.gust_max_kt);
+});
+
+test('two strong hours are enough to count as sustained', () => {
+  // The boundary that matters: one bad hour is a spike, two is weather.
+  const hours = 24;
+  const gust = Array.from({ length: hours }, () => 12);
+  gust[14] = 62;
+  gust[15] = 61;
+
+  const { forecast, marine } = makeFixture({ wind_speed_10m: 30, wind_gusts_10m: gust });
+  const r = buildReport({ forecast, marine, location: algiers, thresholds, date: DATE, now: NOON });
+
+  assert.ok(r.metrics.wind.gust_sustained_kt > 30, 'the second strong hour must set the sustained level');
+  assert.equal(r.activities.sailing.rating, 'AVOID');
+});
+
+test('the peak still governs when the rating basis is set to peak', () => {
+  // The policy is configurable; this proves the switch actually works.
+  const peakPolicy = JSON.parse(JSON.stringify(thresholds));
+  peakPolicy.gust_policy.rating_basis = 'peak';
+
+  const hours = 24;
+  const gust = Array.from({ length: hours }, () => 12);
+  gust[16] = 80;
+
+  const { forecast, marine } = makeFixture({ wind_speed_10m: 5, wind_gusts_10m: gust });
+  const r = buildReport({ forecast, marine, location: algiers, thresholds: peakPolicy, date: DATE, now: NOON });
+
   assert.equal(r.activities.sailing.rating, 'AVOID');
 });
 

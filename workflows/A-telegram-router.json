@@ -1,0 +1,459 @@
+{
+  "name": "A — Telegram Command Router",
+  "nodes": [
+    {
+      "parameters": {
+        "updates": ["message", "callback_query"],
+        "additionalFields": {}
+      },
+      "id": "a01-trigger",
+      "name": "Telegram Update",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.1,
+      "position": [-1340, 400],
+      "webhookId": "c9f1e2d3-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+      "credentials": {
+        "telegramApi": { "id": "REPLACE_WITH_TELEGRAM_CREDENTIAL_ID", "name": "Marine Bot" }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// @@ENGINE@@\n\n// ── Normalise the update ─────────────────────────────────────────────────\n// Telegram sends two very different shapes - a typed message and a tapped\n// inline button - and everything downstream should not have to care which.\n\nconst update = $input.first().json || {};\nconst message = update.message || update.edited_message || null;\nconst callback = update.callback_query || null;\n\nconst from = (callback && callback.from) || (message && message.from) || {};\nconst chat = (callback && callback.message && callback.message.chat) || (message && message.chat) || {};\n\nconst chatId = chat.id ?? from.id ?? null;\nif (!chatId) {\n  // Nothing addressable - channel posts, edits to old messages and so on.\n  return [];\n}\n\nlet action = 'help';\nlet argument = null;\nlet command = null;\n\nif (callback) {\n  // Button payloads are 'kind:value', e.g. 'loc:algiers'.\n  const [kind, value] = String(callback.data || '').split(':');\n  const kinds = { loc: 'set_location', lang: 'set_language', prof: 'set_profile' };\n  action = kinds[kind] || 'help';\n  argument = value || null;\n\n  // Never trust a callback payload: these values reach SQL and the report\n  // engine, so they are checked against the known sets, not just passed along.\n  const allowed = {\n    set_location: LOCATIONS.map((l) => l.id),\n    set_language: Object.keys(I18N),\n    set_profile: ['beginner', 'recreational', 'experienced']\n  };\n  if (!allowed[action] || !allowed[action].includes(argument)) {\n    action = 'help';\n    argument = null;\n  }\n} else if (message && typeof message.text === 'string') {\n  const text = message.text.trim();\n  const match = /^\\/([a-z_]+)(?:@\\w+)?(?:\\s+(.*))?$/i.exec(text);\n\n  if (match) {\n    command = match[1].toLowerCase();\n    argument = match[2] ? match[2].trim() : null;\n\n    const commands = {\n      start: 'start',\n      location: 'menu_location',\n      language: 'menu_language',\n      profile: 'menu_profile',\n      settings: 'settings',\n      report: 'report',\n      unsubscribe: 'unsubscribe',\n      delete_my_data: 'delete_data',\n      help: 'help'\n    };\n    action = commands[command] || 'unknown';\n  } else {\n    action = 'unknown';\n  }\n}\n\nreturn [{\n  json: {\n    chat_id: chatId,\n    telegram_user_id: from.id ?? null,\n    username: from.username ?? null,\n    message_id: (message && message.message_id) || (callback && callback.message && callback.message.message_id) || null,\n    callback_query_id: callback ? callback.id : null,\n    is_callback: Boolean(callback),\n    command,\n    action,\n    argument\n  }\n}];"
+      },
+      "id": "a02-normalize",
+      "name": "Normalize Update",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-1120, 400]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Register on first contact, and re-activate on /start without wiping the\n-- settings someone chose before they unsubscribed.\nINSERT INTO subscribers (telegram_chat_id, telegram_user_id, username, active)\nVALUES ($1::bigint, $2::bigint, $3, TRUE)\nON CONFLICT (telegram_chat_id) DO UPDATE\n  SET username = COALESCE(EXCLUDED.username, subscribers.username),\n      telegram_user_id = COALESCE(EXCLUDED.telegram_user_id, subscribers.telegram_user_id)\nRETURNING id, telegram_chat_id, location_id, language_code, activity_profile, active;",
+        "options": {
+          "queryReplacement": "={{ [$json.chat_id, $json.telegram_user_id, $json.username] }}"
+        }
+      },
+      "id": "a03-upsert",
+      "name": "Upsert Subscriber",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-900, 400],
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": { "id": "REPLACE_WITH_POSTGRES_CREDENTIAL_ID", "name": "Supabase Postgres" }
+      },
+      "notes": "Note this does NOT set active = TRUE on conflict; only /start does, so an unsubscribed user sending /settings stays unsubscribed."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Combine the parsed update with the stored subscriber row, so every branch\n// downstream sees one object.\n\nconst update = $('Normalize Update').first().json;\nconst row = $input.first().json || {};\n\nreturn [{\n  json: {\n    ...update,\n    subscriber_id: row.id ?? null,\n    location_id: row.location_id ?? null,\n    language: row.language_code || 'en',\n    activity_profile: row.activity_profile || 'recreational',\n    active: row.active !== false\n  }\n}];"
+      },
+      "id": "a04-context",
+      "name": "Resolve Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-680, 400]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+                "conditions": [{ "id": "r1", "leftValue": "={{ $json.action }}", "rightValue": "set_location", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "set_location"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+                "conditions": [{ "id": "r2", "leftValue": "={{ $json.action }}", "rightValue": "set_language", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "set_language"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+                "conditions": [{ "id": "r3", "leftValue": "={{ $json.action }}", "rightValue": "set_profile", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "set_profile"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+                "conditions": [{ "id": "r4", "leftValue": "={{ $json.action }}", "rightValue": "unsubscribe", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "unsubscribe"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+                "conditions": [{ "id": "r5", "leftValue": "={{ $json.action }}", "rightValue": "delete_data", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "delete_data"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+                "conditions": [{ "id": "r6", "leftValue": "={{ $json.action }}", "rightValue": "report", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "report"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+                "conditions": [{ "id": "r7", "leftValue": "={{ $json.action }}", "rightValue": "menu_location", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "menu_location"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+                "conditions": [{ "id": "r8", "leftValue": "={{ $json.action }}", "rightValue": "menu_language", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "menu_language"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+                "conditions": [{ "id": "r9", "leftValue": "={{ $json.action }}", "rightValue": "menu_profile", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "menu_profile"
+            },
+            {
+              "conditions": {
+                "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict", "version": 2 },
+                "conditions": [{ "id": "r10", "leftValue": "={{ $json.action }}", "rightValue": "start", "operator": { "type": "string", "operation": "equals" } }],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "start"
+            }
+          ]
+        },
+        "options": { "fallbackOutput": "extra", "renameFallbackOutput": "text_reply" }
+      },
+      "id": "a05-switch",
+      "name": "Route Command",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [-460, 400]
+    },
+    {
+      "parameters": {
+        "resource": "callback",
+        "operation": "answerQuery",
+        "queryId": "={{ $json.callback_query_id }}",
+        "additionalFields": {}
+      },
+      "id": "a06-ack",
+      "name": "Acknowledge Button",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [-240, -40],
+      "onError": "continueRegularOutput",
+      "notes": "Clears the button's loading spinner. Runs alongside the update, not in front of it, so a failure here never blocks the setting change.",
+      "credentials": {
+        "telegramApi": { "id": "REPLACE_WITH_TELEGRAM_CREDENTIAL_ID", "name": "Marine Bot" }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE subscribers SET location_id = $2 WHERE telegram_chat_id = $1::bigint\nRETURNING id, location_id, language_code, activity_profile, active;",
+        "options": { "queryReplacement": "={{ [$json.chat_id, $json.argument] }}" }
+      },
+      "id": "a07-setloc",
+      "name": "Save Location",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-240, 100],
+      "credentials": { "postgres": { "id": "REPLACE_WITH_POSTGRES_CREDENTIAL_ID", "name": "Supabase Postgres" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE subscribers SET language_code = $2 WHERE telegram_chat_id = $1::bigint\nRETURNING id, location_id, language_code, activity_profile, active;",
+        "options": { "queryReplacement": "={{ [$json.chat_id, $json.argument] }}" }
+      },
+      "id": "a08-setlang",
+      "name": "Save Language",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-240, 240],
+      "credentials": { "postgres": { "id": "REPLACE_WITH_POSTGRES_CREDENTIAL_ID", "name": "Supabase Postgres" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE subscribers SET activity_profile = $2 WHERE telegram_chat_id = $1::bigint\nRETURNING id, location_id, language_code, activity_profile, active;",
+        "options": { "queryReplacement": "={{ [$json.chat_id, $json.argument] }}" }
+      },
+      "id": "a09-setprof",
+      "name": "Save Profile",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-240, 380],
+      "credentials": { "postgres": { "id": "REPLACE_WITH_POSTGRES_CREDENTIAL_ID", "name": "Supabase Postgres" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Stop delivery, keep the account and its settings so /start restores it.\nUPDATE subscribers SET active = FALSE WHERE telegram_chat_id = $1::bigint\nRETURNING id, location_id, language_code, activity_profile, active;",
+        "options": { "queryReplacement": "={{ [$json.chat_id] }}" }
+      },
+      "id": "a10-unsub",
+      "name": "Unsubscribe",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-240, 520],
+      "credentials": { "postgres": { "id": "REPLACE_WITH_POSTGRES_CREDENTIAL_ID", "name": "Supabase Postgres" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Full erasure. report_deliveries rows cascade from the foreign key.\nDELETE FROM subscribers WHERE telegram_chat_id = $1::bigint;",
+        "options": { "queryReplacement": "={{ [$json.chat_id] }}" }
+      },
+      "id": "a11-delete",
+      "name": "Delete My Data",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-240, 660],
+      "alwaysOutputData": true,
+      "credentials": { "postgres": { "id": "REPLACE_WITH_POSTGRES_CREDENTIAL_ID", "name": "Supabase Postgres" } }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- /start re-activates delivery; the other commands deliberately do not.\nUPDATE subscribers SET active = TRUE WHERE telegram_chat_id = $1::bigint\nRETURNING id, location_id, language_code, activity_profile, active;",
+        "options": { "queryReplacement": "={{ [$json.chat_id] }}" }
+      },
+      "id": "a12-start",
+      "name": "Activate Subscription",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [-240, 800],
+      "credentials": { "postgres": { "id": "REPLACE_WITH_POSTGRES_CREDENTIAL_ID", "name": "Supabase Postgres" } }
+    },
+    {
+      "parameters": {
+        "workflowId": { "__rl": true, "value": "REPLACE_WITH_WORKFLOW_B_ID", "mode": "id" },
+        "options": { "waitForSubWorkflow": true }
+      },
+      "id": "a13-report",
+      "name": "Generate Report",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [-20, 940],
+      "onError": "continueRegularOutput",
+      "credentials": {}
+    },
+    {
+      "parameters": {
+        "jsCode": "// @@ENGINE@@\n\n// ── Compose the reply ────────────────────────────────────────────────────\n// Every branch converges here so there is exactly one place that decides what\n// the user sees, in exactly one language.\n\nconst ctx = $('Resolve Context').first().json;\nconst incoming = $input.first().json || {};\n\n// Setting changes return the updated row; prefer it over the pre-update context.\nconst language = incoming.language_code || ctx.language || 'en';\nconst locationId = incoming.location_id !== undefined ? incoming.location_id : ctx.location_id;\nconst profile = incoming.activity_profile || ctx.activity_profile;\nconst active = incoming.active !== undefined ? incoming.active : ctx.active;\n\nconst t = I18N[language] || I18N.en;\nconst location = findLocation(locationId);\nconst locationName = location ? (location['name_' + language] || location.name_en) : '—';\n\nlet text;\n\nswitch (ctx.action) {\n  case 'set_location':\n    text = botText(language, 'location_saved', { location: locationName });\n    break;\n\n  case 'set_language':\n    text = botText(language, 'language_saved');\n    break;\n\n  case 'set_profile':\n    text = botText(language, 'profile_saved', { profile: t.bot.profiles[profile] || profile });\n    break;\n\n  case 'unsubscribe':\n    text = botText(language, 'unsubscribed');\n    break;\n\n  case 'delete_data':\n    text = botText(language, 'data_deleted');\n    break;\n\n  case 'start':\n    text = locationId\n      ? botText(language, 'resubscribed') + '\\n\\n' + botText(language, 'help')\n      : botText(language, 'welcome');\n    break;\n\n  case 'settings':\n    text = botText(language, 'settings', {\n      location: locationName,\n      language: language.toUpperCase(),\n      profile: t.bot.profiles[profile] || profile,\n      status: active ? botText(language, 'status_active') : botText(language, 'status_inactive')\n    });\n    break;\n\n  case 'unknown':\n    text = botText(language, 'unknown_command');\n    break;\n\n  default:\n    text = botText(language, 'help');\n}\n\nreturn [{\n  json: {\n    chat_id: ctx.chat_id,\n    language,\n    text: escapeHtml(text)\n  }\n}];"
+      },
+      "id": "a14-reply",
+      "name": "Build Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [200, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// @@ENGINE@@\n\n// The report either came back from Workflow B or it did not. Either way the\n// user gets a clear message - never a silent failure and never a stale report.\n\nconst ctx = $('Resolve Context').first().json;\nconst result = $input.first().json || {};\nconst language = ctx.language || 'en';\n\nlet text;\n\nif (!ctx.location_id) {\n  text = escapeHtml(botText(language, 'no_location'));\n} else if (result.message_html) {\n  text = result.message_html;\n} else {\n  text = escapeHtml(botText(language, 'data_unavailable'));\n}\n\nreturn [{ json: { chat_id: ctx.chat_id, language, text } }];"
+      },
+      "id": "a15-reportreply",
+      "name": "Build Report Reply",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [200, 940]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Workflow B expects the subscriber's stored preferences, not the raw update.\n\nconst ctx = $input.first().json;\n\nreturn [{\n  json: {\n    chat_id: ctx.chat_id,\n    location_id: ctx.location_id,\n    language: ctx.language,\n    activity_profile: ctx.activity_profile,\n    request_type: 'on_demand'\n  }\n}];"
+      },
+      "id": "a16-prep",
+      "name": "Prepare Report Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-240, 940]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "disable_web_page_preview": true,
+          "appendAttribution": false
+        }
+      },
+      "id": "a17-send",
+      "name": "Send Reply",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [420, 620],
+      "onError": "continueRegularOutput",
+      "credentials": { "telegramApi": { "id": "REPLACE_WITH_TELEGRAM_CREDENTIAL_ID", "name": "Marine Bot" } }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.language === 'fr' ? 'Choisissez votre lieu sur la côte :' : 'Choose your coastal location:' }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            { "row": { "buttons": [
+              { "text": "Alger / Algiers", "additionalFields": { "callback_data": "loc:algiers" } },
+              { "text": "Oran", "additionalFields": { "callback_data": "loc:oran" } }
+            ] } },
+            { "row": { "buttons": [
+              { "text": "Béjaïa", "additionalFields": { "callback_data": "loc:bejaia" } },
+              { "text": "Annaba", "additionalFields": { "callback_data": "loc:annaba" } }
+            ] } },
+            { "row": { "buttons": [
+              { "text": "Skikda", "additionalFields": { "callback_data": "loc:skikda" } },
+              { "text": "Mostaganem", "additionalFields": { "callback_data": "loc:mostaganem" } }
+            ] } }
+          ]
+        },
+        "additionalFields": { "appendAttribution": false }
+      },
+      "id": "a18-locmenu",
+      "name": "Send Location Menu",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [420, 200],
+      "onError": "continueRegularOutput",
+      "notes": "The six cities are fixed, so the keyboard is static. callback_data values are re-validated against config/locations.json in Normalize Update.",
+      "credentials": { "telegramApi": { "id": "REPLACE_WITH_TELEGRAM_CREDENTIAL_ID", "name": "Marine Bot" } }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.language === 'fr' ? 'Choisissez votre langue :' : 'Choose your language:' }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            { "row": { "buttons": [
+              { "text": "English", "additionalFields": { "callback_data": "lang:en" } },
+              { "text": "Français", "additionalFields": { "callback_data": "lang:fr" } }
+            ] } }
+          ]
+        },
+        "additionalFields": { "appendAttribution": false }
+      },
+      "id": "a19-langmenu",
+      "name": "Send Language Menu",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [420, 340],
+      "onError": "continueRegularOutput",
+      "credentials": { "telegramApi": { "id": "REPLACE_WITH_TELEGRAM_CREDENTIAL_ID", "name": "Marine Bot" } }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.language === 'fr' ? 'Choisissez votre niveau. Cela ajuste la prudence des évaluations :' : 'Choose your experience level. This changes how conservative the ratings are:' }}",
+        "replyMarkup": "inlineKeyboard",
+        "inlineKeyboard": {
+          "rows": [
+            { "row": { "buttons": [
+              { "text": "Débutant / Beginner", "additionalFields": { "callback_data": "prof:beginner" } }
+            ] } },
+            { "row": { "buttons": [
+              { "text": "Loisir / Recreational", "additionalFields": { "callback_data": "prof:recreational" } }
+            ] } },
+            { "row": { "buttons": [
+              { "text": "Expérimenté / Experienced", "additionalFields": { "callback_data": "prof:experienced" } }
+            ] } }
+          ]
+        },
+        "additionalFields": { "appendAttribution": false }
+      },
+      "id": "a20-profmenu",
+      "name": "Send Profile Menu",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [420, 480],
+      "onError": "continueRegularOutput",
+      "credentials": { "telegramApi": { "id": "REPLACE_WITH_TELEGRAM_CREDENTIAL_ID", "name": "Marine Bot" } }
+    }
+  ],
+  "connections": {
+    "Telegram Update": {
+      "main": [[{ "node": "Normalize Update", "type": "main", "index": 0 }]]
+    },
+    "Normalize Update": {
+      "main": [[{ "node": "Upsert Subscriber", "type": "main", "index": 0 }]]
+    },
+    "Upsert Subscriber": {
+      "main": [[{ "node": "Resolve Context", "type": "main", "index": 0 }]]
+    },
+    "Resolve Context": {
+      "main": [[{ "node": "Route Command", "type": "main", "index": 0 }]]
+    },
+    "Route Command": {
+      "main": [
+        [
+          { "node": "Acknowledge Button", "type": "main", "index": 0 },
+          { "node": "Save Location", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Acknowledge Button", "type": "main", "index": 0 },
+          { "node": "Save Language", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "Acknowledge Button", "type": "main", "index": 0 },
+          { "node": "Save Profile", "type": "main", "index": 0 }
+        ],
+        [{ "node": "Unsubscribe", "type": "main", "index": 0 }],
+        [{ "node": "Delete My Data", "type": "main", "index": 0 }],
+        [{ "node": "Prepare Report Request", "type": "main", "index": 0 }],
+        [{ "node": "Send Location Menu", "type": "main", "index": 0 }],
+        [{ "node": "Send Language Menu", "type": "main", "index": 0 }],
+        [{ "node": "Send Profile Menu", "type": "main", "index": 0 }],
+        [{ "node": "Activate Subscription", "type": "main", "index": 0 }],
+        [{ "node": "Build Reply", "type": "main", "index": 0 }]
+      ]
+    },
+    "Save Location": { "main": [[{ "node": "Build Reply", "type": "main", "index": 0 }]] },
+    "Save Language": { "main": [[{ "node": "Build Reply", "type": "main", "index": 0 }]] },
+    "Save Profile": { "main": [[{ "node": "Build Reply", "type": "main", "index": 0 }]] },
+    "Unsubscribe": { "main": [[{ "node": "Build Reply", "type": "main", "index": 0 }]] },
+    "Delete My Data": { "main": [[{ "node": "Build Reply", "type": "main", "index": 0 }]] },
+    "Activate Subscription": { "main": [[{ "node": "Build Reply", "type": "main", "index": 0 }]] },
+    "Build Reply": { "main": [[{ "node": "Send Reply", "type": "main", "index": 0 }]] },
+    "Prepare Report Request": { "main": [[{ "node": "Generate Report", "type": "main", "index": 0 }]] },
+    "Generate Report": { "main": [[{ "node": "Build Report Reply", "type": "main", "index": 0 }]] },
+    "Build Report Reply": { "main": [[{ "node": "Send Reply", "type": "main", "index": 0 }]] }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Africa/Algiers",
+    "saveManualExecutions": true,
+    "errorWorkflow": "REPLACE_WITH_ERROR_WORKFLOW_ID"
+  },
+  "pinData": {}
+}

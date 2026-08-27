@@ -29,9 +29,22 @@ const SEVERITY_TO_RATING = {
   high_risk: RATING.AVOID,
 };
 
+/**
+ * The gust value a rating is based on.
+ *
+ * See thresholds.gust_policy for why this defaults to the sustained value
+ * rather than the single worst hour. The peak is never discarded - it drives
+ * the GUST_SPIKE flag below, which caps a spiky day at CAUTION.
+ */
+function ratingGust(metrics, thresholds) {
+  const basis = thresholds.gust_policy?.rating_basis ?? 'sustained';
+  if (basis === 'peak') return metrics.wind.gust_max_kt;
+  return metrics.wind.gust_sustained_kt ?? metrics.wind.gust_max_kt;
+}
+
 /** Which metric each threshold criterion reads. */
 const CRITERION_METRIC = {
-  gust_kt: (m) => m.wind.gust_max_kt,
+  gust_kt: (m, t) => ratingGust(m, t),
   wind_kt: (m) => m.wind.mean_kt,
   wave_m: (m) => m.waves.max_m,
   period_s: (m) => m.waves.period_mean_s,
@@ -110,7 +123,8 @@ export function computeFlags({ metrics, thresholds, alerts }) {
   const add = (code, severity, reason, values, affects) =>
     flags.push({ code, severity, reason, values, affects });
 
-  const gust = metrics.wind.gust_max_kt;
+  const gustPeak = metrics.wind.gust_max_kt;
+  const gust = ratingGust(metrics, thresholds);
   const wave = metrics.waves.max_m;
   const period = metrics.waves.period_mean_s;
   const current = metrics.sea.current_max_ms;
@@ -129,14 +143,16 @@ export function computeFlags({ metrics, thresholds, alerts }) {
   }
 
   if (gust !== null) {
+    // Phrased around what the wind actually does for a sustained period; the
+    // peak is reported separately so both numbers reach the user.
     if (gust > cfg.HIGH_WIND.high_risk_gust_kt) {
       add('HIGH_WIND', 'high_risk',
-        `Gusts reach ${gust} kt, above the ${cfg.HIGH_WIND.high_risk_gust_kt} kt high-risk threshold.`,
-        { gust_kt: gust }, cfg.HIGH_WIND.affects);
+        `Gusts hold at ${gust} kt or above, past the ${cfg.HIGH_WIND.high_risk_gust_kt} kt high-risk threshold (peak ${gustPeak} kt).`,
+        { gust_kt: gust, gust_peak_kt: gustPeak }, cfg.HIGH_WIND.affects);
     } else if (gust > cfg.HIGH_WIND.caution_gust_kt) {
       add('HIGH_WIND', 'caution',
-        `Gusts reach ${gust} kt, above the ${cfg.HIGH_WIND.caution_gust_kt} kt caution threshold.`,
-        { gust_kt: gust }, cfg.HIGH_WIND.affects);
+        `Gusts hold at ${gust} kt or above, past the ${cfg.HIGH_WIND.caution_gust_kt} kt caution threshold (peak ${gustPeak} kt).`,
+        { gust_kt: gust, gust_peak_kt: gustPeak }, cfg.HIGH_WIND.affects);
     }
   }
 
@@ -205,17 +221,29 @@ export function computeFlags({ metrics, thresholds, alerts }) {
     }
   }
 
-  // A brief, extreme gust spike. Informational only - the peak still drives the
-  // rating above; this exists so the report can say the peak lasts one hour
-  // rather than leaving the user to wonder why a light day reads AVOID.
+  // A brief, extreme gust spike.
+  //
+  // Ratings are driven by the sustained gust, so this flag is what stops a
+  // spike from being quietly ignored: whenever the peak passes the caution
+  // threshold it carries 'caution' severity, which caps every affected
+  // activity at CAUTION. A day with a 30 kt spike therefore can never be rated
+  // GOOD, no matter how calm the other twelve hours are.
   const spike = cfg.GUST_SPIKE;
   if (spike && metrics.wind.gust_factor_at_peak !== null
       && metrics.wind.gust_factor_at_peak > spike.min_gust_factor
       && metrics.wind.gust_peak_hours <= spike.max_peak_hours) {
-    add('GUST_SPIKE', 'info',
-      `The ${gust} kt peak is a single short spike (${metrics.wind.gust_peak_hours} h at that strength, `
-      + `${metrics.wind.gust_factor_at_peak}x the sustained wind). The rating still assumes it happens.`,
-      { gust_kt: gust, factor: metrics.wind.gust_factor_at_peak, peak_hours: metrics.wind.gust_peak_hours },
+    const dangerous = gustPeak !== null && gustPeak > cfg.HIGH_WIND.caution_gust_kt;
+
+    add('GUST_SPIKE', dangerous ? 'caution' : 'info',
+      `Gusts peak at ${gustPeak} kt for about ${metrics.wind.gust_peak_hours} h `
+      + `(${metrics.wind.gust_factor_at_peak}x the sustained wind of ${metrics.wind.mean_kt} kt), `
+      + `while holding near ${gust} kt for longer. Treat the peak as real and plan around it.`,
+      {
+        gust_peak_kt: gustPeak,
+        gust_sustained_kt: gust,
+        factor: metrics.wind.gust_factor_at_peak,
+        peak_hours: metrics.wind.gust_peak_hours,
+      },
       spike.affects);
   }
 
@@ -223,7 +251,7 @@ export function computeFlags({ metrics, thresholds, alerts }) {
   // Suppressed when gusts are strong - "very light wind" alongside a 27 kt gust
   // would read as a contradiction and undermine the rest of the report.
   const lightBelow = thresholds.activities.sailing?.recreational?.wind_kt?.light_below;
-  const gustsAreLight = gust === null || gust <= cfg.HIGH_WIND.caution_gust_kt;
+  const gustsAreLight = gustPeak === null || gustPeak <= cfg.HIGH_WIND.caution_gust_kt;
   if (metrics.wind.mean_kt !== null && lightBelow !== undefined
       && metrics.wind.mean_kt < lightBelow && gustsAreLight) {
     add('LIGHT_WIND', 'info',
@@ -262,7 +290,21 @@ export function rateActivity({ activity, metrics, thresholds, profile }) {
   const criteria = [];
   for (const [criterion, criterionBounds] of Object.entries(bounds)) {
     if (!CRITERION_METRIC[criterion]) continue;
-    const value = CRITERION_METRIC[criterion](metrics);
+
+    // Some criteria only mean anything above a certain sea state. Wave period
+    // is the important one: steepness is height over period, so a short period
+    // is only uncomfortable once there is height behind it. Judging period
+    // alone marks a glassy 0.3 m day at 4 s as choppy, which is both wrong and
+    // - because the Mediterranean's normal wind-sea runs 3-5 s - constant.
+    if (criterionBounds.applies_above_wave_m !== undefined) {
+      const wave = metrics.waves.max_m;
+      if (wave === null || wave < criterionBounds.applies_above_wave_m) {
+        criteria.push({ criterion, value: CRITERION_METRIC[criterion](metrics, thresholds), rating: null, known: false, skipped: 'below wave-height floor' });
+        continue;
+      }
+    }
+
+    const value = CRITERION_METRIC[criterion](metrics, thresholds);
     criteria.push(rateCriterion(criterion, criterionBounds, value));
   }
 

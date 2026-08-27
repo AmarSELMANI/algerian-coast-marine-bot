@@ -117,7 +117,9 @@ export function computeWindowMetrics({ window, forecast, marine, thresholds }) {
   const windMeanKmh = mean(windKmh);
   const windMaxKmh = max(windKmh);
   const gustMaxKmh = max(gustKmh);
-  const gustProfile = describeGustPeak(windKmh, gustKmh);
+  const gustProfile = describeGustPeak(
+    windKmh, gustKmh, thresholds.gust_policy?.min_sustained_hours ?? 2,
+  );
   const waveMax = max(waveM);
   const wavePeriodMean = mean(wavePeriod);
 
@@ -147,6 +149,11 @@ export function computeWindowMetrics({ window, forecast, marine, thresholds }) {
       direction_description: describeSteadiness(windDir.steadiness),
       gust_factor_at_peak: round(gustProfile.factor, 1),
       gust_peak_hours: gustProfile.peak_hours,
+      // The gust level actually held for the configured number of hours. This
+      // is what drives ratings; gust_max_* stays the honest headline number and
+      // is what the report shows the user.
+      gust_sustained_kmh: round(gustProfile.sustained_kmh, 1),
+      gust_sustained_kt: round(kmhToKnots(gustProfile.sustained_kmh), 1),
     },
 
     waves: {
@@ -207,8 +214,8 @@ export function computeWindowMetrics({ window, forecast, marine, thresholds }) {
  * conservative rating stands. This only lets the report tell the user the peak
  * is brief and anomalous, so they can weigh it and check another source.
  */
-export function describeGustPeak(windKmh, gustKmh) {
-  if (!gustKmh.length) return { factor: null, peak_hours: 0 };
+export function describeGustPeak(windKmh, gustKmh, minSustainedHours = 2) {
+  if (!gustKmh.length) return { factor: null, peak_hours: 0, peak_kmh: null, sustained_kmh: null };
 
   const peak = Math.max(...gustKmh);
   const peakIdx = gustKmh.indexOf(peak);
@@ -217,8 +224,15 @@ export function describeGustPeak(windKmh, gustKmh) {
   // Hours within 10% of the peak - i.e. how sustained the strong wind actually is.
   const peakHours = gustKmh.filter((g) => g >= peak * 0.9).length;
 
+  // The strongest gust level actually reached for `minSustainedHours` hours:
+  // sort descending and read off the Nth value. With N=2 this is the second
+  // highest hour, so a lone spike cannot define the day while a genuine blow -
+  // where many hours are strong - is unaffected.
+  const descending = [...gustKmh].sort((a, b) => b - a);
+  const sustained = descending[Math.min(minSustainedHours, descending.length) - 1];
+
   const factor = sustainedAtPeak && sustainedAtPeak > 0 ? peak / sustainedAtPeak : null;
-  return { factor, peak_hours: peakHours, peak_kmh: peak };
+  return { factor, peak_hours: peakHours, peak_kmh: peak, sustained_kmh: sustained };
 }
 
 /**
