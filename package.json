@@ -1,0 +1,24 @@
+{
+  "name": "algerian-coast-marine-bot",
+  "version": "1.0.0",
+  "description": "Daily marine weather Telegram bot for the Algerian Mediterranean coast. Deterministic safety assessment in JavaScript, LLM used only for wording.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test tests/",
+    "build": "node build/bundle-code-nodes.mjs",
+    "sanitize": "node scripts/sanitize-workflows.mjs",
+    "fixtures": "node scripts/record-fixtures.mjs"
+  },
+  "keywords": [
+    "n8n",
+    "telegram-bot",
+    "marine-weather",
+    "open-meteo",
+    "sailing",
+    "algeria"
+  ]
+}

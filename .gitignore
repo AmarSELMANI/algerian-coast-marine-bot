@@ -1,0 +1,15 @@
+# Secrets — never commit
+.env
+.env.local
+*.local.json
+
+# n8n exports that may still carry instance metadata
+workflows/*.raw.json
+
+# Node
+node_modules/
+npm-debug.log*
+
+# OS
+Thumbs.db
+.DS_Store

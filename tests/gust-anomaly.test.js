@@ -1,0 +1,140 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+import { describeGustPeak } from '../src/metrics.js';
+import { buildReport } from '../src/index.js';
+import { renderFallback } from '../src/render.js';
+import { validateLlmOutput } from '../src/llm-validate.js';
+import { makeFixture, thresholds, algiers, DATE, NOON, loadLiveFixture } from './helpers.js';
+
+const i18n = JSON.parse(await readFile(new URL('../config/i18n.json', import.meta.url), 'utf8'));
+
+test('gust peak profile measures both magnitude and duration', () => {
+  const wind = [10, 10, 10, 10];
+  const steady = describeGustPeak(wind, [16, 17, 17, 16]);
+  assert.ok(steady.factor < 2);
+  // A steady wind puts every hour within 10% of the peak - which is exactly the
+  // signal that separates a real blow from a one-hour artefact.
+  assert.equal(steady.peak_hours, 4);
+
+  const spike = describeGustPeak([10, 10, 4.7, 10], [15, 15, 51, 15]);
+  assert.ok(spike.factor > 10);
+  assert.equal(spike.peak_hours, 1);
+});
+
+test('a one-hour gust spike is flagged but never softens the rating', () => {
+  // Modelled on data actually returned for Algiers on 2026-08-27: 4.7 km/h
+  // sustained with a 51.1 km/h gust in a single hour.
+  const hours = 24;
+  const wind = Array.from({ length: hours }, () => 5);
+  const gust = Array.from({ length: hours }, () => 12);
+  gust[16] = 51.1;
+  wind[16] = 4.7;
+
+  const { forecast, marine } = makeFixture({ wind_speed_10m: wind, wind_gusts_10m: gust });
+  const r = buildReport({ forecast, marine, location: algiers, thresholds, date: DATE, now: NOON });
+
+  const spikeFlag = r.flags.find((f) => f.code === 'GUST_SPIKE');
+  assert.ok(spikeFlag, 'the spike should be identified');
+  assert.equal(spikeFlag.severity, 'info');
+
+  // The conservative rating must stand: a forecast gust is still a hazard.
+  assert.equal(r.activities.sailing.rating, 'AVOID');
+  assert.ok(r.flags.some((f) => f.code === 'HIGH_WIND'));
+
+  const msg = renderFallback(r, i18n);
+  assert.match(msg, /brief one-hour spike/i, 'the user should be told the peak is momentary');
+});
+
+test('a sustained blow is NOT written off as a spike', () => {
+  const { forecast, marine } = makeFixture({ wind_speed_10m: 40, wind_gusts_10m: 60 });
+  const r = buildReport({ forecast, marine, location: algiers, thresholds, date: DATE, now: NOON });
+
+  assert.ok(!r.flags.some((f) => f.code === 'GUST_SPIKE'), 'a real gale must not be labelled an artefact');
+  assert.equal(r.activities.sailing.rating, 'AVOID');
+});
+
+test('light wind is not announced alongside strong gusts', () => {
+  // Reporting "very light wind" next to a 27 kt gust reads as a contradiction
+  // and undermines the credibility of the rest of the report.
+  const hours = 24;
+  const wind = Array.from({ length: hours }, () => 4);
+  const gust = Array.from({ length: hours }, () => 12);
+  gust[16] = 51.1;
+
+  const { forecast, marine } = makeFixture({ wind_speed_10m: wind, wind_gusts_10m: gust });
+  const r = buildReport({ forecast, marine, location: algiers, thresholds, date: DATE, now: NOON });
+
+  assert.ok(!r.flags.some((f) => f.code === 'LIGHT_WIND'));
+
+  const calm = makeFixture({ wind_speed_10m: 4, wind_gusts_10m: 8 });
+  const calmReport = buildReport({
+    forecast: calm.forecast, marine: calm.marine, location: algiers, thresholds, date: DATE, now: NOON,
+  });
+  assert.ok(calmReport.flags.some((f) => f.code === 'LIGHT_WIND'), 'a genuinely calm day should still say so');
+});
+
+test('SELF-CONSISTENCY: our own templates pass our own forbidden-language rules', () => {
+  // The fallback text and the LLM output are held to the same standard. If a
+  // phrase would be rejected coming from the model, it must not appear in a
+  // template either.
+  const cases = [
+    { opts: { wind_speed_10m: 55, wind_gusts_10m: 80, wave_height: 2.6 }, lang: 'en' },
+    { opts: { wind_speed_10m: 55, wind_gusts_10m: 80, wave_height: 2.6 }, lang: 'fr' },
+    { opts: { wind_speed_10m: 10, wind_gusts_10m: 15, wave_height: 0.2 }, lang: 'en' },
+    { opts: { wind_speed_10m: 10, wind_gusts_10m: 15, wave_height: 0.2 }, lang: 'fr' },
+  ];
+
+  for (const { opts, lang } of cases) {
+    const { forecast, marine } = makeFixture(opts);
+    const r = buildReport({
+      forecast, marine, location: algiers, thresholds, date: DATE, now: NOON, language: lang,
+    });
+    const msg = renderFallback(r, i18n).replace(/<[^>]+>/g, '');
+
+    // Reuse the validator's language gate by feeding the rendered text through it.
+    const probe = {
+      location: r.location.name,
+      forecast_date: r.forecast_date,
+      window: r.headline_window.label,
+      sailing: { rating: r.activities.sailing.rating, reason: msg },
+      fishing: {
+        shore_rating: r.activities.fishing_shore.rating,
+        shore_reason: 'ok',
+        small_boat_rating: r.activities.fishing_small_boat.rating,
+        small_boat_reason: 'ok',
+      },
+      swimming: { rating: r.activities.swimming.rating, reason: 'ok' },
+      key_conditions: 'ok',
+      warnings: [],
+      disclaimer: 'ok',
+    };
+
+    const verdict = validateLlmOutput({ raw: probe, report: r });
+    assert.notEqual(
+      verdict.reason, 'forbidden_language',
+      `the ${lang} fallback template uses wording we forbid the model from using: ${verdict.issues?.join('; ')}`,
+    );
+  }
+});
+
+test('the recorded Algiers day produces a coherent report end to end', async () => {
+  const fixture = await loadLiveFixture('algiers');
+  const date = fixture.forecast.hourly.time[0].slice(0, 10);
+  const r = buildReport({
+    forecast: fixture.forecast,
+    marine: fixture.marine,
+    location: fixture.location,
+    thresholds,
+    date,
+    now: new Date(`${date}T06:00:00Z`),
+  });
+
+  const msg = renderFallback(r, i18n);
+  assert.ok(msg.length < 4096);
+  assert.match(msg, /Marine outlook — Algiers/);
+  // Real data on this date contains the gust spike, so the note must appear.
+  assert.ok(r.flags.some((f) => f.code === 'GUST_SPIKE'));
+  assert.ok(!r.flags.some((f) => f.code === 'LIGHT_WIND'));
+});
