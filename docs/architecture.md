@@ -1,0 +1,200 @@
+# Design decisions
+
+A record of the choices that shaped this project, and what each one cost or
+bought. Where a decision was reversed, the original is kept — the reasoning is
+the useful part.
+
+---
+
+## 1. Deterministic logic decides; the LLM only writes
+
+**Decision.** Every rating, flag and threshold comparison happens in plain
+JavaScript. The model receives an assessment that is already final.
+
+**Why.** An LLM asked to judge safety from raw numbers is inconsistent across
+runs, cannot be unit-tested, and has no mechanism preventing it from being
+cheerful about a gale. Thresholds in a config file can be reviewed by a sailor
+who has never seen JavaScript.
+
+**How it is enforced.** Not by prompt instruction. After the response is parsed,
+every rating field is **overwritten** from the deterministic assessment:
+
+```js
+llm.sailing.rating = report.activities.sailing.rating;
+```
+
+A model that returns GOOD for a gale has its answer discarded and the override
+logged. Instructions are still in the prompt, but only to stop the prose from
+contradicting the rating it is printed beside.
+
+---
+
+## 2. Numeric traceability instead of trusting the prose
+
+**Decision.** Every number appearing in model-written text is extracted and
+matched against the set of real measurements, within a rounding tolerance.
+Anything unmatched discards the whole response.
+
+**Why.** Structured output guarantees valid JSON. It guarantees nothing about
+whether "gusting to 45 knots" corresponds to reality. In a safety report, a
+fabricated number is the worst possible failure and the hardest to notice.
+
+**Cost.** False positives. A model writing "1–2 metres" when the forecast says
+1.4 m fails on the "2". That is the right trade: rejection costs nothing,
+because the deterministic report was rendered before the model was even called.
+
+---
+
+## 3. The fallback is a complete report, not an error message
+
+**Decision.** `renderFallback()` produces the full report from templates —
+same ratings, same numbers, same warnings, same disclaimer — just plainer
+sentences. It is built *before* the LLM is called.
+
+**Why.** It inverts the usual dependency. The LLM is a quality improvement, not
+a dependency, so quota exhaustion, an API outage, a schema change or a failed
+validation are all non-events. It also makes strict validation affordable: you
+can only afford to reject freely when rejection costs nothing.
+
+**Consequence.** Both paths must be held to the same standard. A test feeds the
+project's own templates through the same forbidden-language validator applied to
+the model — which is how it was discovered that the French rule `\bs[ûu]r\b`
+matched the ordinary preposition **"sur"**, present in the disclaimer of every
+French report. That single character would have silently disabled the LLM path
+for French, permanently, with no error anywhere.
+
+---
+
+## 4. Report cache keyed by content, not by user
+
+**Decision.** `marine_reports` is unique on
+`(location_id, language_code, activity_profile, forecast_date)`. The broadcast
+generates each distinct combination once and fans the finished message out.
+
+**Why.** The obvious design — call the report workflow per subscriber — makes
+LLM usage grow linearly with users and exhausts a free tier immediately. Two
+subscribers in Algiers who both read English receive *identical* text; generating
+it twice is pure waste.
+
+**Result.** Six cities × two languages = at most 12 model calls per day,
+whether there are five subscribers or five thousand. The same table doubles as
+the audit trail and as the cache behind `/report`.
+
+---
+
+## 5. Code nodes are generated, not hand-written
+
+**Decision.** Logic lives in `src/` as ES modules with tests. `npm run build`
+strips the module syntax, concatenates in dependency order, appends the config
+as frozen constants, syntax-checks the result, and injects it into the Code
+nodes at an `// @@ENGINE@@` marker.
+
+**Why.** n8n Code nodes cannot `import`. The alternatives were untestable logic
+pasted into a JSON blob, or hand-maintained copies that drift from the source. A
+stale copy of a safety threshold is exactly the kind of bug that never announces
+itself.
+
+**Bonus.** The test suite runs the *generated* node scripts against a stub of
+the n8n runtime, so a wrong node name inside a `$('...')` reference fails a test
+rather than an execution at 07:00.
+
+**Cost.** Editing a Code node in the n8n UI is now pointless — changes are lost
+on the next build. Every generated node says so in a header comment.
+
+---
+
+## 6. Units read from the response, never assumed
+
+**Decision.** Every conversion reads `hourly_units` from the API response and
+throws on an unrecognised unit.
+
+**Why.** `ocean_current_velocity` comes back in **km/h**, not the m/s that
+"velocity" suggests and that every rip-current reference uses. Assuming m/s puts
+every current threshold out by a factor of 3.6 — and the numbers would still
+look plausible, which is what makes it dangerous.
+
+Throwing rather than passing the value through is deliberate: a failed report is
+recoverable, a wrong safety number is not.
+
+---
+
+## 7. Bearings use a vector mean
+
+**Decision.** All directions go through `atan2` of the mean sine and cosine.
+
+**Why.** The arithmetic mean of 350° and 10° is 180° — due south, the exact
+opposite of the true northerly mean.
+
+**Bonus.** The length of the resultant vector falls out for free and measures
+how steady the direction is, which for sailing matters nearly as much as the
+speed.
+
+---
+
+## 8. Two rating-policy corrections found by running against live data
+
+Both were invisible against hand-written fixtures and only appeared when the
+engine was run over real forecasts for all six sites.
+
+### 8a. Gust spikes
+
+Median gust factor **3.8×** sustained wind, maximum **10.9×**, against a
+real-world range of 1.3–2.0×. One site: 4.7 km/h sustained with a 51.1 km/h
+gust in the same hour.
+
+Rating a thirteen-hour day from its single worst hour gave sailing CAUTION or
+AVOID 94% of the time. Ratings now use the gust held for two hours or more.
+
+The peak is never discarded — it is shown, flagged, and still caps the day at
+CAUTION. The rule is *"a spike cannot define the day"*, not *"ignore spikes"*.
+
+### 8b. Wave period without wave height
+
+Steepness is height over period, so period alone means nothing: a 0.3 m wave at
+4 s is glassy. A flat 5 s comfort floor marked nearly every Mediterranean day as
+choppy, because the local wind-sea normally runs 3–5 s.
+
+Together: sailing went from GOOD 6% to GOOD 50% over the same samples, with no
+safety limit loosened. Both were measurements being used in a way they do not
+support.
+
+**The general lesson.** A safety report that almost always says AVOID gets
+ignored, and an ignored safety report is worse than none. Rating *distribution*
+is a correctness property, not a UX nicety — which is why
+`scripts/threshold-report.mjs` exists and warns when AVOID exceeds 60%.
+
+---
+
+## 9. Telegram HTML rather than MarkdownV2
+
+**Decision.** `parse_mode: HTML`, escaping only `&`, `<`, `>`.
+
+**Why.** MarkdownV2 requires escaping 18 characters. An unescaped `.` inside
+"1.5 m" makes Telegram reject the entire message with a 400 — meaning a report
+would fail to send precisely when it contains the decimal values that matter.
+
+---
+
+## 10. Safety rules enforced in the database too
+
+**Decision.** `marine_reports` carries a `CHECK` constraint rejecting any row
+where `source_data_status = 'incomplete'` and any rating is not `AVOID`.
+
+**Why.** Defence in depth. The application already guarantees this. The
+constraint means a future refactor, a hand-run query, or a second client cannot
+persist an optimistic rating built on absent data. Safety rules that live in
+only one layer eventually get edited out of that layer.
+
+---
+
+## Rejected alternatives
+
+| Considered | Why not |
+|---|---|
+| A local model (Ollama, llama.cpp) | Excluded by the spec, and it would put an inference server on the critical path of a 07:00 send for output that is pure presentation. |
+| Anthropic / OpenAI paid APIs | No free tier, which was a hard requirement. |
+| One monolithic workflow | `/report` and the broadcast need the same pipeline. Duplicating it guarantees divergence — and the divergent copy is the one with the stale thresholds. |
+| n8n Data Tables instead of Postgres | No joins, no constraints, and the data would be trapped inside one n8n instance. The `CHECK` constraints above would not exist. |
+| Supabase REST instead of the Postgres node | Would sidestep the node's query-parameter quirks, but ties the project to Supabase and loses portability to any Postgres. |
+| Letting the LLM pick the best time window | It has the window ratings already; asking it to choose adds a judgement call to the one component not allowed to make judgement calls. `bestWindow()` does it in code. |
+| Dropping anomalous gusts entirely | Would have produced the best-looking distribution and the worst bot. A forecast gust is a hazard signal; the fix was to stop one hour defining thirteen, not to look away. |

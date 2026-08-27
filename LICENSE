@@ -1,0 +1,44 @@
+MIT License
+
+Copyright (c) 2026 Mohamed
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+ADDITIONAL NOTICE — SAFETY
+
+This software produces WEATHER FORECAST INTERPRETATIONS, not observations, and
+not official marine safety information. It is not a substitute for official
+marine warnings, harbour authority guidance, lifeguard instructions, a nautical
+almanac, or your own judgement of the conditions in front of you.
+
+Marine forecast models have limited accuracy near the coast. Conditions at a
+specific beach, harbour or launch point can differ substantially from any
+modelled value.
+
+Do not rely on this software for decisions affecting safety of life at sea.
+
+---
+
+DATA ATTRIBUTION
+
+Weather and marine data from Open-Meteo (https://open-meteo.com), licensed
+under CC BY 4.0. Open-Meteo aggregates national weather service models
+including DWD ICON/EWAM and Météo-France MFWAM.
