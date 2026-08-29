@@ -6,7 +6,9 @@
     "model": "gemini-3.5-flash",
     "temperature": 0.2,
     "timeout_ms": 25000,
-    "max_output_tokens": 1200
+    "_token_note": "Gemini bills internal reasoning against maxOutputTokens. Measured on this prompt with thinking on: 1148 thinking tokens of a 1200 budget, 37 left for the answer, response truncated. With thinking off the report needs ~570. Re-measure with scripts/test-llm-call.mjs after changing the prompt or the model.",
+    "max_output_tokens": 2048,
+    "thinking_budget": 0
   },
   "cache": {
     "_comment": "How long a stored report may be reused. Short enough that an afternoon /report reflects a newer model run; long enough to keep the free tier comfortable.",

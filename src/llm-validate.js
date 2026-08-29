@@ -104,6 +104,25 @@ export function collectAllowedNumbers(report) {
   walk(report.windows);
   for (const f of report.flags ?? []) walk(f.values);
 
+  // Threshold values are legitimately quotable: the prompt hands the model
+  // explanations like "past the 22 kt caution threshold", so quoting 22 back is
+  // faithful reporting, not invention. "Traceable to input" has to mean the
+  // whole input, not just the measurements - otherwise the validator rejects
+  // the model for doing exactly what it was asked to do.
+  const numbersIn = (text) => {
+    for (const m of String(text).match(/-?\d+(?:[.,]\d+)?/g) ?? []) {
+      const n = Number(m.replace(',', '.'));
+      if (Number.isFinite(n)) allowed.add(n);
+    }
+  };
+
+  for (const activity of Object.values(report.activities ?? {})) {
+    for (const limit of activity.limits ?? []) numbersIn(limit);
+  }
+  for (const f of report.flags ?? []) {
+    if (f.reason) numbersIn(f.reason);
+  }
+
   // The date and the window hours are legitimately quotable.
   const [y, mo, d] = report.forecast_date.split('-').map(Number);
   allowed.add(y); allowed.add(mo); allowed.add(d);
@@ -118,9 +137,20 @@ export function collectAllowedNumbers(report) {
 
 const NUMBER_RE = /-?\d+(?:[.,]\d+)?/g;
 
+/**
+ * Tolerance is absolute, not relative.
+ *
+ * A relative tolerance scales with the value, so a 5% window around a wave
+ * direction of 90 degrees silently accepted a fabricated "88 kt" - the numbers
+ * are compared bare, without units, so a bearing can vouch for a wind speed.
+ * Half a unit covers every way a model legitimately rounds (27.6 -> "28",
+ * 0.54 -> "0.5") and nothing else.
+ */
+const ROUNDING_TOLERANCE = 0.5;
+
 function traceable(n, allowed) {
   for (const v of allowed) {
-    if (Math.abs(n - v) <= Math.max(0.5, Math.abs(v) * 0.05)) return true;
+    if (Math.abs(n - v) <= ROUNDING_TOLERANCE) return true;
   }
   return false;
 }

@@ -173,9 +173,40 @@ export function buildLlmInput(report) {
   };
 }
 
-/** Full request body for the Gemini generateContent endpoint. */
-export function buildGeminiRequest(report, { model = DEFAULT_MODEL, temperature = 0.2 } = {}) {
+/**
+ * Full request body for the Gemini generateContent endpoint.
+ *
+ * Two settings here are the result of a measured failure rather than a guess:
+ *
+ * `thinkingBudget: 0` - current Gemini models bill internal reasoning against
+ * maxOutputTokens. Measured on this exact prompt: 1148 thinking tokens against
+ * a 1200 budget, leaving 37 for the answer and a truncated, unparseable
+ * response. This task is pure rewriting of an assessment that has already been
+ * made, so reasoning buys nothing and costs the entire budget.
+ *
+ * `maxOutputTokens` - with thinking off the report needs ~570 tokens; the
+ * default leaves comfortable headroom for the longer French phrasing.
+ * Re-measure with scripts/test-llm-call.mjs after any prompt change.
+ */
+export function buildGeminiRequest(report, {
+  model = DEFAULT_MODEL,
+  temperature = 0.2,
+  maxOutputTokens = 2048,
+  thinkingBudget = 0,
+} = {}) {
   const input = buildLlmInput(report);
+
+  const generationConfig = {
+    temperature,
+    maxOutputTokens,
+    response_mime_type: 'application/json',
+    response_schema: responseSchema(),
+  };
+
+  // Omitted entirely when null, for models that reject the field.
+  if (thinkingBudget !== null && thinkingBudget !== undefined) {
+    generationConfig.thinkingConfig = { thinkingBudget };
+  }
 
   return {
     model,
@@ -190,12 +221,7 @@ export function buildGeminiRequest(report, { model = DEFAULT_MODEL, temperature 
           parts: [{ text: `Write the report for this assessment:\n\n${JSON.stringify(input, null, 2)}` }],
         },
       ],
-      generationConfig: {
-        temperature,
-        maxOutputTokens: 1200,
-        response_mime_type: 'application/json',
-        response_schema: responseSchema(),
-      },
+      generationConfig,
     },
   };
 }
