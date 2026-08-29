@@ -10,6 +10,8 @@
   "scripts": {
     "test": "node --test \"tests/*.test.js\"",
     "build": "node build/bundle-code-nodes.mjs",
+    "verify": "node scripts/verify-against-observations.mjs --csv",
+    "thresholds": "node scripts/threshold-report.mjs",
     "sanitize": "node scripts/sanitize-workflows.mjs",
     "fixtures": "node scripts/record-fixtures.mjs"
   },

@@ -235,8 +235,14 @@ Re-run any of this yourself:
 ```bash
 node scripts/model-spread.mjs      # how far the wave models disagree, per site
 node scripts/wind-spread.mjs       # same for wind
-node scripts/threshold-report.mjs  # rating distribution across all six sites
+npm run thresholds                 # rating distribution across all six sites
+npm run verify                     # score the forecast against measured METAR
 ```
+
+`npm run verify` is the only one of these that checks against something
+measured rather than against another model — see
+**[docs/verification.md](docs/verification.md)** for what it does and does not
+establish.
 
 ---
 
@@ -251,8 +257,9 @@ node scripts/threshold-report.mjs  # rating distribution across all six sites
 | `build/` | Inlines `src/` + `config/` into the Code nodes. |
 | `sql/` | Schema and a readable copy of every query the workflows run. |
 | `scripts/` | Coordinate check, fixture recorder, local report preview, threshold analysis, push, sanitize. |
-| `tests/` | 175 tests over the engine, the generated Code nodes, and workflow structure. |
-| `docs/` | Setup, threshold rationale, architecture notes. |
+| `tests/` | 183 tests over the engine, the generated Code nodes, and workflow structure. |
+| `data/` | Accumulated forecast-vs-observation log. Evidence, not config. |
+| `docs/` | Setup, threshold rationale, architecture notes, verification results. |
 
 ### Why the Code nodes are generated
 
@@ -268,7 +275,7 @@ suite then runs the *generated* node scripts against a stub of the n8n runtime.
 ## Getting started
 
 ```bash
-npm test                              # 175 tests, no network, no credentials
+npm test                              # 183 tests, no network, no credentials
 node scripts/preview-report.mjs       # render a real report in your terminal
 node scripts/preview-report.mjs --live oran --lang fr
 node scripts/threshold-report.mjs     # rating distribution across all six sites
@@ -298,9 +305,16 @@ activating the workflows — is in **[docs/setup.md](docs/setup.md)**.
   machine-readable feed, and WMO CAP coverage for Algeria could not be
   confirmed. Every report says so rather than implying an all-clear. The
   integration point is ready for the day a feed exists.
-- **Nothing here has been validated against outcomes.** The spec calls for
-  weeks of comparison against reputable sources before anyone uses this for
-  boating decisions. That has not happened yet.
+- **The wind is verified against measurements; the sea is not.** Forecast wind
+  scores a 2.5 kt mean absolute error against Algerian coastal METAR
+  observations, and the forecast's gustiness does *not* verify — reportable
+  gusts were confirmed 3% of the time. Wave height, period, swell, currents and
+  sea temperature have no public observation on this coast and remain entirely
+  unchecked, while driving the swimming rating outright. See
+  **[docs/verification.md](docs/verification.md)**.
+- **One verification run is a snapshot, taken in settled weather.** The spec
+  calls for weeks of comparison before anyone uses this for boating decisions.
+  `npm run verify` appends to a log so that can accumulate; it has not yet.
 
 **This is a forecast tool, not a safety authority.** It does not replace
 official marine warnings, harbour guidance, lifeguard flags, or your own
