@@ -165,7 +165,47 @@ is a correctness property, not a UX nicety — which is why
 
 ---
 
-## 9. Telegram HTML rather than MarkdownV2
+## 9. A conservative ensemble, with the disagreement reported
+
+**Decision.** Query four wave models and three atmospheric models, combine them
+element-wise in whichever direction is conservative per variable, and tell the
+user when they disagree.
+
+**Why.** Measured on a calm day across all six sites: wave models disagreed by
+0.33 m on average (0.62 m worst), wind models by 10.9 kt. The swimming CAUTION
+band is 0.50 m wide; the sailing band is 5 kt. **The disagreement between
+models was wider than the decisions it was feeding.** At Skikda the same hour
+read 0.44–1.06 m depending on the model — and the default aggregate was the
+most optimistic of the four.
+
+A single figure quoted to two decimals was claiming precision the data did not
+have.
+
+**Direction of conservatism is per variable, and asserted in tests.** Highest
+waves, strongest gusts, **shortest** period, **coldest** water. Taking the
+maximum period would have turned a steep 4 s sea into a comfortable swell —
+the one transposition here that would be actively dangerous rather than merely
+wrong.
+
+**Curated, not exhaustive.** `gfs_seamless` averaged 12.1 kt where the others
+averaged 20–22 kt: at ~25 km it cannot resolve this coastline, so it is an
+outlier, not a peer. `icon_seamless` returned values identical to `icon_eu` —
+including both would have manufactured agreement.
+
+**Two guards, opposite directions.** The conservative combination protects
+against under-calling. `FORECAST_UNCERTAIN` protects against over-confidence:
+past 0.4 m or 10 kt of spread, nothing may be rated GOOD, because at that point
+even the pessimistic figure is unreliable.
+
+**What it cost.** Pinning the wave models silently dropped sea temperature and
+currents, which those models don't carry — capping swimming at CAUTION every
+day for a self-inflicted missing-data reason. They now come from a separate
+unpinned request merged by timestamp. A reminder that narrowing a data source
+to improve one variable can quietly remove others.
+
+---
+
+## 10. Telegram HTML rather than MarkdownV2
 
 **Decision.** `parse_mode: HTML`, escaping only `&`, `<`, `>`.
 
@@ -175,7 +215,7 @@ would fail to send precisely when it contains the decimal values that matter.
 
 ---
 
-## 10. Safety rules enforced in the database too
+## 11. Safety rules enforced in the database too
 
 **Decision.** `marine_reports` carries a `CHECK` constraint rejecting any row
 where `source_data_status = 'incomplete'` and any rating is not `AVOID`.

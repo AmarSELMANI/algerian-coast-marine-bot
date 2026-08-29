@@ -158,8 +158,32 @@ not an apology — same ratings, same numbers, same warnings, plainer sentences.
 
 ## What the data actually looked like
 
-Two findings from running the engine against live forecasts for all six sites,
-neither of which showed up against hand-made fixtures:
+Findings from running the engine against live forecasts for all six sites. None
+of them showed up against hand-made fixtures.
+
+**One model's number is not the answer.** Asked the same hour at the same
+point, the four available wave models disagreed by **0.33 m on average and
+0.62 m at worst** — against a swimming CAUTION band that is 0.50 m wide. The
+wind models were worse: **10.9 kt mean spread** against a 5 kt sailing band. At
+Skikda the wave forecast spanned 0.44–1.06 m, which is GOOD to nearly AVOID
+depending purely on which model you ask — and the default aggregate turned out
+to be the most optimistic of the four.
+
+So the bot queries several models and combines them element-wise in whichever
+direction is conservative for each variable: highest waves, shortest period,
+coldest water, strongest gusts. When they disagree beyond a threshold it says
+so and holds the rating at CAUTION:
+
+> ℹ️ 4 forecast models disagree today (waves: 0.42–0.8 m; gusts: 18.1–24.5 kt).
+> The rating uses the most pessimistic and is held at CAUTION or worse.
+
+The ensembles are curated, not "everything available". `gfs_seamless` averaged
+12.1 kt where the others averaged 20–22 kt — at ~25 km it cannot resolve this
+coastline, so it is an outlier rather than a peer. `icon_seamless` returned
+values identical to `icon_eu`; counting one model twice would manufacture
+agreement that isn't there.
+
+Two further findings:
 
 **Gust spikes are endemic.** The median gust factor across 18 samples was
 **3.8×** the sustained wind, with a maximum of **10.9×** — one site reported
@@ -178,7 +202,13 @@ Together these moved sailing from GOOD 6% / AVOID 22% to GOOD 50% / AVOID 17%
 over the same samples. That matters: **a report that never says yes gets
 ignored, which is a safety failure of its own.**
 
-Re-run the analysis any time with `node scripts/threshold-report.mjs`.
+Re-run any of this yourself:
+
+```bash
+node scripts/model-spread.mjs      # how far the wave models disagree, per site
+node scripts/wind-spread.mjs       # same for wind
+node scripts/threshold-report.mjs  # rating distribution across all six sites
+```
 
 ---
 
