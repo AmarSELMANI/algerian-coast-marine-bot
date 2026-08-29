@@ -18,13 +18,28 @@ import { fileURLToPath } from 'node:url';
 const write = process.argv.includes('--write');
 const roots = ['workflows', 'workflows/dist'].map((d) => fileURLToPath(new URL(`../${d}/`, import.meta.url)));
 
-/** Things that must never appear in a committed file. */
+/**
+ * Things that must never appear in a committed file.
+ *
+ * Prefix matching alone is not enough: Google changed its API key format, so a
+ * scanner looking only for `AIza` silently passes a real, current key. Any
+ * format-specific rule here is a best effort with a shelf life. The catch-all
+ * below is the one that actually holds up - it looks at WHERE a value sits
+ * (a field named like a credential) rather than what it looks like.
+ */
 const SECRETS = [
   { name: 'Telegram bot token', re: /\b\d{8,10}:[A-Za-z0-9_-]{30,}\b/g },
-  { name: 'Google API key', re: /\bAIza[0-9A-Za-z_-]{30,}\b/g },
+  { name: 'Google API key (legacy AIza format)', re: /\bAIza[0-9A-Za-z_-]{30,}\b/g },
+  { name: 'Google ephemeral/OAuth token', re: /\bAQ\.[A-Za-z0-9_-]{20,}\b/g },
   { name: 'database URL with password', re: /postgres(?:ql)?:\/\/[^"\s]*:[^"\s@]+@[^"\s]+/g },
   { name: 'n8n API key (JWT)', re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g },
   { name: 'AWS access key', re: /\bAKIA[0-9A-Z]{16}\b/g },
+  {
+    // Format-agnostic: a credential-shaped FIELD holding a long literal value.
+    // Catches whatever prefix a provider invents next.
+    name: 'literal value in a credential-named field',
+    re: /"(?:[a-z_-]*(?:api[_-]?key|apikey|token|secret|password|x-goog-api-key)[a-z_-]*)"\s*:\s*"(?!REPLACE_WITH_|=\{\{|\{\{|\$)[^"\s]{20,}"/gi,
+  },
 ];
 
 /** Instance-specific values that should be placeholders in the repo. */

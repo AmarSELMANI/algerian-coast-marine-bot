@@ -1,20 +1,17 @@
 {
   "_comment": "Operational settings the workflows read. Changing the model or the batch sizes is a config edit plus `npm run build` - no node editing in n8n.",
-
   "llm": {
     "provider": "google-gemini",
-    "_model_note": "Verify the exact free-tier model ID and quota in Google AI Studio before deploying - Google rotates these. Checked 2026-08-27.",
+    "_model_note": "Verified against the live API on 2026-08-29 with scripts/check-gemini-models.mjs. Google rotates model IDs and free-tier quotas - re-check if reports start falling back.",
     "model": "gemini-3.5-flash",
     "temperature": 0.2,
     "timeout_ms": 25000,
     "max_output_tokens": 1200
   },
-
   "cache": {
     "_comment": "How long a stored report may be reused. Short enough that an afternoon /report reflects a newer model run; long enough to keep the free tier comfortable.",
     "hours": 3
   },
-
   "broadcast": {
     "_comment": "generation_* paces report generation against the LLM free tier (~10-15 requests/minute). send_* paces Telegram delivery, which allows roughly 30 messages/second globally but is far happier below that.",
     "generation_batch_size": 2,
@@ -22,12 +19,10 @@
     "send_batch_size": 20,
     "send_delay_seconds": 1
   },
-
   "telegram": {
     "parse_mode": "HTML",
     "max_message_chars": 4096
   },
-
   "api": {
     "forecast_url": "https://api.open-meteo.com/v1/forecast",
     "marine_url": "https://marine-api.open-meteo.com/v1/marine",
