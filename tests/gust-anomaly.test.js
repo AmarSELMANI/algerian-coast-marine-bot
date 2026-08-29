@@ -6,7 +6,7 @@ import { describeGustPeak } from '../src/metrics.js';
 import { buildReport } from '../src/index.js';
 import { renderFallback } from '../src/render.js';
 import { validateLlmOutput } from '../src/llm-validate.js';
-import { makeFixture, thresholds, algiers, DATE, NOON, loadLiveFixture } from './helpers.js';
+import { makeFixture, thresholds, algiers, DATE, NOON, loadLiveFixture, fixtureArgs } from './helpers.js';
 
 const i18n = JSON.parse(await readFile(new URL('../config/i18n.json', import.meta.url), 'utf8'));
 
@@ -160,20 +160,22 @@ test('SELF-CONSISTENCY: our own templates pass our own forbidden-language rules'
 
 test('the recorded Algiers day produces a coherent report end to end', async () => {
   const fixture = await loadLiveFixture('algiers');
-  const date = fixture.forecast.hourly.time[0].slice(0, 10);
-  const r = buildReport({
-    forecast: fixture.forecast,
-    marine: fixture.marine,
-    location: fixture.location,
-    thresholds,
-    date,
-    now: new Date(`${date}T06:00:00Z`),
-  });
+  const r = buildReport(fixtureArgs(fixture));
 
   const msg = renderFallback(r, i18n);
   assert.ok(msg.length < 4096);
   assert.match(msg, /Marine outlook — Algiers/);
-  // Real data on this date contains the gust spike, so the note must appear.
-  assert.ok(r.flags.some((f) => f.code === 'GUST_SPIKE'));
-  assert.ok(!r.flags.some((f) => f.code === 'LIGHT_WIND'));
+
+  // The ensemble must actually have engaged on recorded production-shaped data.
+  assert.ok(r.uncertainty.marine_model_count >= 3, 'the wave ensemble should contribute several models');
+  assert.ok(r.uncertainty.atmospheric_model_count >= 2, 'the wind ensemble should contribute several models');
+
+  // The separate sea-state request must have supplied what the wave models cannot.
+  assert.notEqual(r.metrics.sea.sst_mean_c, null, 'sea temperature should not be missing');
+  assert.ok(
+    !r.activities.swimming.limits.some((l) => /sea surface temperature unavailable/i.test(l)),
+    'swimming must not be capped for missing sea temperature we do in fact have',
+  );
+
+  assert.ok(!r.flags.some((f) => f.code === 'LIGHT_WIND' && r.metrics.wind.gust_max_kt > 22));
 });

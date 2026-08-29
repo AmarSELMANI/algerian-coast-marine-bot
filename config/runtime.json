@@ -25,12 +25,25 @@
     "parse_mode": "HTML",
     "max_message_chars": 4096
   },
+  "ensemble": {
+    "_comment": "Several independent models are queried and combined conservatively, because measured disagreement between them is wider than the rating boundaries it feeds: 0.33 m mean on wave height against a 0.50 m CAUTION band, and 10.9 kt mean on peak gust against a 5 kt band (scripts/model-spread.mjs, scripts/wind-spread.mjs, 2026-08-29).",
+
+    "_marine_note": "All four are credible for the western Mediterranean. mfwam is rejected by the API and meteofrance_wave is the same product under its supported name.",
+    "marine_models": ["ewam", "gwam", "ecmwf_wam025", "meteofrance_wave"],
+
+    "_atmospheric_note": "Deliberately excludes gfs_seamless, which averaged 12.1 kt where the others averaged 20-22 kt across the same six sites - at ~25 km resolution it cannot resolve this coastline, so it is an outlier rather than a peer. Also excludes icon_seamless, which returned values identical to icon_eu: counting the same model twice would manufacture false agreement.",
+    "atmospheric_models": ["icon_eu", "ecmwf_ifs025", "ukmo_seamless"]
+  },
+
   "api": {
     "forecast_url": "https://api.open-meteo.com/v1/forecast",
     "marine_url": "https://marine-api.open-meteo.com/v1/marine",
     "forecast_days": 2,
     "timeout_ms": 20000,
     "forecast_hourly": "temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m",
-    "marine_hourly": "wave_height,wave_direction,wave_period,wind_wave_height,wind_wave_direction,wind_wave_period,swell_wave_height,swell_wave_direction,swell_wave_period,sea_surface_temperature,ocean_current_velocity,ocean_current_direction"
+
+    "_marine_split_note": "The pinned wave models carry sea state only - no sea-surface temperature and no currents. Requesting them alongside the wave variables returns nulls, which capped swimming at CAUTION every day for a self-inflicted missing-data reason. They therefore come from a second, unpinned request and are merged by timestamp.",
+    "marine_hourly": "wave_height,wave_direction,wave_period,wind_wave_height,wind_wave_direction,wind_wave_period,swell_wave_height,swell_wave_direction,swell_wave_period",
+    "sea_state_hourly": "sea_surface_temperature,ocean_current_velocity,ocean_current_direction"
   }
 }

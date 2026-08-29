@@ -53,6 +53,31 @@ export function conditionsLine(report, t) {
   return interpolate(template, values);
 }
 
+/**
+ * How far apart the models were, in plain language.
+ *
+ * Quoting a single figure to two decimals when four models span 0.44-1.06 m
+ * claims a precision the data does not have. This line restores the honesty
+ * without burying the headline number.
+ */
+function uncertaintyLine(report, t) {
+  const u = report.uncertainty;
+  if (!u || !t.model_spread) return null;
+
+  const wide = report.flags.some((f) => f.code === 'FORECAST_UNCERTAIN');
+  if (!wide) return null;
+
+  const parts = [];
+  if (u.wave_range_m) parts.push(`${t.waves_word}: ${u.wave_range_m.min}-${u.wave_range_m.max} m`);
+  if (u.gust_range_kt) parts.push(`${t.gusts_word}: ${u.gust_range_kt.min}-${u.gust_range_kt.max} kt`);
+  if (!parts.length) return null;
+
+  return interpolate(t.model_spread, {
+    count: u.marine_model_count,
+    ranges: parts.join('; '),
+  });
+}
+
 /** Hazard line: only flags that are real, never padding. */
 function warningLines(report, t) {
   const lines = [];
@@ -80,6 +105,10 @@ function warningLines(report, t) {
  */
 function noteLines(report, t) {
   const notes = [];
+
+  const spread = uncertaintyLine(report, t);
+  if (spread) notes.push(spread);
+
   if (report.flags.some((f) => f.code === 'GUST_SPIKE') && t.note_gust_spike) {
     notes.push(t.note_gust_spike);
   }

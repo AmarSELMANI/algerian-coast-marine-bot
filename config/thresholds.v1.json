@@ -143,6 +143,13 @@
       "severity": "info",
       "affects": ["sailing"]
     },
+    "FORECAST_UNCERTAIN": {
+      "_comment": "Ratings already use the conservative end of the ensemble, which guards against under-calling. This flag guards against over-confidence: when the models disagree this widely, even the conservative figure is unreliable, so nothing may be rated GOOD. Thresholds sit above the measured mean disagreement (0.33 m / 10.9 kt raw) so the flag marks genuinely wide splits rather than firing every day.",
+      "wave_spread_m": 0.4,
+      "gust_spread_kt": 10,
+      "severity": "caution",
+      "affects": ["sailing", "fishing_shore", "fishing_small_boat", "swimming"]
+    },
     "GUST_SPIKE": {
       "_comment": "A gust factor of 1.3-2.0 over the sustained wind is normal, up to ~3 in convective conditions. Above 4 for only an hour or two is usually a model artefact. The peak still drives the rating - this flag only lets the report say the peak is brief.",
       "min_gust_factor": 4,

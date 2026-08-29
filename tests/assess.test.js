@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { worst, RATING, ACTIVITIES } from '../src/assess.js';
 import { buildReport } from '../src/index.js';
-import { makeFixture, thresholds, algiers, DATE, NOON, loadLiveFixture } from './helpers.js';
+import { makeFixture, thresholds, algiers, DATE, NOON, loadLiveFixture, fixtureArgs } from './helpers.js';
 
 function report(fixtureOpts = {}, reportOpts = {}) {
   const { forecast, marine } = makeFixture(fixtureOpts);
@@ -200,15 +200,7 @@ test('light wind is informational, not a safety downgrade', () => {
 
 test('every rating is one of the three allowed values, on real recorded data', async () => {
   const fixture = await loadLiveFixture('algiers');
-  const date = fixture.forecast.hourly.time[0].slice(0, 10);
-  const r = buildReport({
-    forecast: fixture.forecast,
-    marine: fixture.marine,
-    location: fixture.location,
-    thresholds,
-    date,
-    now: new Date(`${date}T06:00:00Z`),
-  });
+  const r = buildReport(fixtureArgs(fixture));
 
   for (const activity of ACTIVITIES) {
     assert.ok(['GOOD', 'CAUTION', 'AVOID'].includes(r.activities[activity].rating));

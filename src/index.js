@@ -9,6 +9,17 @@
 import { selectWindows, localDate, localHour, upcomingWindows } from './windows.js';
 import { computeWindowMetrics } from './metrics.js';
 import { assess, bestWindow, ACTIVITIES, RATING } from './assess.js';
+import { collapseEnsemble, ensembleUncertainty, mergeByTime } from './ensemble.js';
+
+/**
+ * Sea state that the pinned wave models do not carry, and which therefore comes
+ * from a separate unpinned request. See mergeByTime.
+ */
+const SEA_STATE_VARIABLES = [
+  'sea_surface_temperature',
+  'ocean_current_velocity',
+  'ocean_current_direction',
+];
 
 export { RATING, ACTIVITIES };
 
@@ -23,19 +34,35 @@ export function buildReport({
   timezone = 'Africa/Algiers',
   now = new Date(),
   date = null,
+  marineModels = [],
+  atmosphericModels = [],
+  seaState = null,
 }) {
   const forecastDate = date ?? localDate(timezone, now);
   const currentHour = localHour(timezone, now);
 
-  const windows = selectWindows({ forecast, marine, thresholds, date: forecastDate });
+  // Collapse the multi-model responses to a single conservative series before
+  // anything else looks at them. A single-model response passes through
+  // unchanged, so this is safe whether or not an ensemble was requested.
+  const forecastEnsemble = collapseEnsemble(forecast, atmosphericModels);
+  const marineEnsemble = seaState
+    ? mergeByTime(collapseEnsemble(marine, marineModels), seaState, SEA_STATE_VARIABLES)
+    : collapseEnsemble(marine, marineModels);
+  const uncertainty = ensembleUncertainty({ forecast: forecastEnsemble, marine: marineEnsemble });
+
+  const windows = selectWindows({
+    forecast: forecastEnsemble, marine: marineEnsemble, thresholds, date: forecastDate,
+  });
 
   const windowAssessments = windows.map((window) => {
-    const metrics = computeWindowMetrics({ window, forecast, marine, thresholds });
+    const metrics = computeWindowMetrics({
+      window, forecast: forecastEnsemble, marine: marineEnsemble, thresholds,
+    });
     return {
       key: window.key,
       label: window.label,
       metrics,
-      assessment: assess({ metrics, thresholds, profile, alerts }),
+      assessment: assess({ metrics, thresholds, profile, alerts, uncertainty }),
     };
   });
 
@@ -96,9 +123,12 @@ export function buildReport({
     })),
     data_status: day.assessment.data_status,
     official_alerts_checked: day.assessment.official_alerts_checked,
+    uncertainty,
     sources: {
       atmospheric: 'Open-Meteo Forecast API',
       marine: 'Open-Meteo Marine API',
+      atmospheric_models: uncertainty.atmospheric_models,
+      marine_models: uncertainty.marine_models,
       alerts: alerts?.checked ? (alerts.source ?? 'unknown') : null,
     },
   };

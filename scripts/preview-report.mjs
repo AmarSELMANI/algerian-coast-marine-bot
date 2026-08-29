@@ -28,30 +28,42 @@ const load = (p) => readFile(new URL(p, import.meta.url), 'utf8').then(JSON.pars
 const thresholds = await load('../config/thresholds.v1.json');
 const i18n = await load('../config/i18n.json');
 const locationsCfg = await load('../config/locations.json');
+const runtime = await load('../config/runtime.json');
 
-let forecast; let marine; let location;
+const marineModels = runtime.ensemble.marine_models;
+const atmosphericModels = runtime.ensemble.atmospheric_models;
+
+let forecast; let marine; let seaState; let location;
 
 if (live) {
   location = locationsCfg.locations.find((l) => l.id === locationId);
   if (!location) throw new Error(`Unknown location: ${locationId}`);
   const tz = encodeURIComponent(locationsCfg.timezone);
+
   const fUrl = `https://api.open-meteo.com/v1/forecast?latitude=${location.latitude}&longitude=${location.longitude}`
-    + `&timezone=${tz}&forecast_days=2&hourly=temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m`;
+    + `&timezone=${tz}&forecast_days=2&hourly=${runtime.api.forecast_hourly}&models=${atmosphericModels.join(',')}`;
   const mUrl = `https://marine-api.open-meteo.com/v1/marine?latitude=${location.latitude}&longitude=${location.longitude}`
-    + `&timezone=${tz}&forecast_days=2&hourly=wave_height,wave_direction,wave_period,wind_wave_height,wind_wave_direction,wind_wave_period,swell_wave_height,swell_wave_direction,swell_wave_period,sea_surface_temperature,ocean_current_velocity,ocean_current_direction`;
-  [forecast, marine] = await Promise.all([
+    + `&timezone=${tz}&forecast_days=2&hourly=${runtime.api.marine_hourly}&models=${marineModels.join(',')}`;
+  // Deliberately unpinned: the wave models carry no sea temperature or currents.
+  const sUrl = `https://marine-api.open-meteo.com/v1/marine?latitude=${location.latitude}&longitude=${location.longitude}`
+    + `&timezone=${tz}&forecast_days=2&hourly=${runtime.api.sea_state_hourly}`;
+
+  [forecast, marine, seaState] = await Promise.all([
     fetch(fUrl).then((r) => r.json()),
     fetch(mUrl).then((r) => r.json()),
+    fetch(sUrl).then((r) => r.json()),
   ]);
 } else {
   const fixture = await load(`../tests/fixtures/${locationId}-live.json`);
-  ({ forecast, marine, location } = fixture);
+  ({ forecast, marine, seaState, location } = fixture);
 }
 
 const date = forecast.hourly.time[0].slice(0, 10);
 const report = buildReport({
-  forecast, marine, location, thresholds, language, profile, date,
+  forecast, marine, seaState, location, thresholds, language, profile, date,
   now: new Date(`${date}T06:00:00Z`),
+  marineModels,
+  atmosphericModels,
 });
 
 const rule = (label) => console.log(`\n${'─'.repeat(64)}\n${label}\n${'─'.repeat(64)}`);
@@ -65,6 +77,21 @@ for (const [activity, v] of Object.entries(report.activities)) {
 rule('FLAGS');
 if (!report.flags.length) console.log('  (none)');
 for (const f of report.flags) console.log(`  [${f.severity.padEnd(9)}] ${f.code.padEnd(32)} ${f.reason}`);
+
+rule('MODEL ENSEMBLE');
+const u = report.uncertainty;
+console.log(`  marine       ${u.marine_models.join(', ') || '(single model)'}`);
+console.log(`  atmospheric  ${u.atmospheric_models.join(', ') || '(single model)'}`);
+if (u.per_model_wave_max_m && Object.keys(u.per_model_wave_max_m).length) {
+  console.log('\n  max wave height by model (m):');
+  for (const [m, v] of Object.entries(u.per_model_wave_max_m)) console.log(`    ${m.padEnd(20)} ${v}`);
+  console.log(`    spread               ${u.wave_spread_m} m`);
+}
+if (u.per_model_gust_max_kt && Object.keys(u.per_model_gust_max_kt).length) {
+  console.log('\n  max gust by model (kt):');
+  for (const [m, v] of Object.entries(u.per_model_gust_max_kt)) console.log(`    ${m.padEnd(20)} ${v}`);
+  console.log(`    spread               ${u.gust_spread_kt} kt`);
+}
 
 rule('WINDOWS');
 for (const w of report.windows) {

@@ -22,6 +22,9 @@
     "reason_caution": "Workable for experienced users, but there are real trade-offs.",
     "reason_good": "Values sit inside the comfortable range for this activity.",
     "note_gust_spike": "The peak gust is a brief one-hour spike far above the sustained wind, which can be a forecast-model artefact. The rating still assumes it happens — check a second source before deciding.",
+    "waves_word": "waves",
+    "gusts_word": "gusts",
+    "model_spread": "{count} forecast models disagree today ({ranges}). The rating uses the most pessimistic and is held at CAUTION or worse — treat today's outlook as less certain than usual.",
     "alerts_not_checked": "Official marine warnings were NOT checked — no machine-readable feed exists for this coast. Check them yourself.",
     "alerts_present": "An official marine warning is in force.",
     "data_incomplete": "Essential forecast data is missing, so no positive rating can be given. Verify local and official sources.",
@@ -40,7 +43,8 @@
       "OFFICIAL_WARNING_PRESENT": "official warning in force",
       "OFFICIAL_ALERTS_NOT_CHECKED": "official warnings not checked",
       "LIGHT_WIND": "very light wind",
-      "GUST_SPIKE": "brief gust spike"
+      "GUST_SPIKE": "brief gust spike",
+      "FORECAST_UNCERTAIN": "models disagree"
     },
     "bot": {
       "welcome": "Welcome. I send a daily marine outlook for the Algerian coast at 07:00, covering sailing, fishing and swimming.\n\nPick your location to get started.",
@@ -85,6 +89,9 @@
     "reason_default": "D'après les valeurs prévues ci-dessous.",
     "reason_avoid": "Les conditions dépassent les limites fixées pour cette activité.",
     "note_gust_spike": "La rafale maximale est un pic bref d'une heure, très supérieur au vent moyen : cela peut être un artefact du modèle. L'évaluation en tient tout de même compte — vérifiez une seconde source avant de décider.",
+    "waves_word": "vagues",
+    "gusts_word": "rafales",
+    "model_spread": "{count} modèles de prévision divergent aujourd'hui ({ranges}). L'évaluation retient le plus pessimiste et reste à PRUDENCE ou moins — considérez les prévisions du jour comme moins fiables que d'habitude.",
     "reason_caution": "Praticable pour les pratiquants expérimentés, mais avec de vraies contreparties.",
     "reason_good": "Les valeurs restent dans la plage confortable pour cette activité.",
     "alerts_not_checked": "Les avis maritimes officiels n'ont PAS été vérifiés — aucun flux exploitable n'existe pour cette côte. Vérifiez-les vous-même.",
@@ -105,7 +112,8 @@
       "OFFICIAL_WARNING_PRESENT": "avis officiel en vigueur",
       "OFFICIAL_ALERTS_NOT_CHECKED": "avis officiels non vérifiés",
       "LIGHT_WIND": "vent très faible",
-      "GUST_SPIKE": "pic de rafale bref"
+      "GUST_SPIKE": "pic de rafale bref",
+      "FORECAST_UNCERTAIN": "modèles divergents"
     },
     "bot": {
       "welcome": "Bienvenue. J'envoie chaque jour à 07:00 un bulletin marin pour la côte algérienne : voile, pêche et baignade.\n\nChoisissez votre lieu pour commencer.",

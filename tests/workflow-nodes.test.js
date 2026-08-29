@@ -180,6 +180,7 @@ test('Assess Conditions produces a report, a fallback message and a Gemini body'
       'Resolve Request': resolvedContext(),
       'Fetch Atmospheric': forecast,
       'Fetch Marine': marine,
+      'Fetch Sea State': marine,
     },
   });
 
@@ -188,7 +189,27 @@ test('Assess Conditions produces a report, a fallback message and a Gemini body'
   assert.ok(out.fallback_message.includes('Marine outlook'), 'fallback must be ready before the LLM is called');
   assert.match(out.gemini_endpoint, /generateContent$/);
   assert.equal(out.gemini_body.generationConfig.response_mime_type, 'application/json');
+  assert.equal(out.gemini_body.generationConfig.thinkingConfig.thinkingBudget, 0);
   assert.ok(out.model);
+});
+
+test('Assess Conditions survives the sea-state fetch failing', () => {
+  // Sea temperature and currents are a bonus request, not an essential one.
+  // Losing them must narrow the claims, never fail the report.
+  const { forecast, marine } = makeFixture({ wind_speed_10m: 10, wind_gusts_10m: 16, wave_height: 0.2 });
+
+  const [out] = runNode('Assess Conditions', {
+    input: [{}],
+    nodes: {
+      'Resolve Request': resolvedContext(),
+      'Fetch Atmospheric': forecast,
+      'Fetch Marine': marine,
+      'Fetch Sea State': { error: { message: 'gateway timeout' } },
+    },
+  });
+
+  assert.equal(out.available, true, 'a failed sea-state fetch must not fail the report');
+  assert.ok(out.report.activities.sailing.rating);
 });
 
 test('Assess Conditions reports unavailability rather than inventing a sea state', () => {
@@ -219,6 +240,7 @@ function assessedContext(fixtureOpts = {}) {
       'Resolve Request': resolvedContext(),
       'Fetch Atmospheric': forecast,
       'Fetch Marine': marine,
+      'Fetch Sea State': marine,
     },
   })[0];
 }
@@ -343,9 +365,15 @@ test('the whole node chain runs on real recorded data', async () => {
       'Resolve Request': resolvedContext({ forecast_date: date, location: fixture.location }),
       'Fetch Atmospheric': fixture.forecast,
       'Fetch Marine': fixture.marine,
+      'Fetch Sea State': fixture.seaState,
     },
   });
   assert.equal(assessed.available, true);
+
+  // Production-shaped multi-model data must flow through the node, not just
+  // through the module tests.
+  assert.ok(assessed.report.uncertainty.marine_model_count >= 3);
+  assert.notEqual(assessed.report.metrics.sea.sst_mean_c, null, 'the merged sea-state request must supply temperature');
 
   const [rendered] = runNode('Validate & Render', {
     input: [{}],

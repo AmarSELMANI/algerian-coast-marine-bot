@@ -47,8 +47,16 @@ const model = arg('model', runtime.llm.model);
 
 const date = fixture.forecast.hourly.time[0].slice(0, 10);
 const report = buildReport({
-  forecast: fixture.forecast, marine: fixture.marine, location: fixture.location,
-  thresholds, language, date, now: new Date(`${date}T06:00:00Z`),
+  forecast: fixture.forecast,
+  marine: fixture.marine,
+  seaState: fixture.seaState ?? null,
+  location: fixture.location,
+  thresholds,
+  language,
+  date,
+  now: new Date(`${date}T06:00:00Z`),
+  marineModels: fixture.models?.marine ?? [],
+  atmosphericModels: fixture.models?.atmospheric ?? [],
 });
 
 const { endpoint, body } = buildGeminiRequest(report, { model });

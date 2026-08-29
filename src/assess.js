@@ -117,7 +117,7 @@ function rateCriterion(criterion, bounds, value) {
  * Build the flag list. Every flag carries the values that produced it so the
  * report - and anyone auditing a rating later - can see exactly why.
  */
-export function computeFlags({ metrics, thresholds, alerts }) {
+export function computeFlags({ metrics, thresholds, alerts, uncertainty = null }) {
   const cfg = thresholds.flags;
   const flags = [];
   const add = (code, severity, reason, values, affects) =>
@@ -221,6 +221,42 @@ export function computeFlags({ metrics, thresholds, alerts }) {
     }
   }
 
+  // Wide disagreement between the forecast models.
+  //
+  // Ratings already use the conservative end of the ensemble, which protects
+  // against under-calling. This protects against over-confidence: when the
+  // models split this far apart, even the conservative figure is unreliable,
+  // so nothing may be rated GOOD.
+  const unc = cfg.FORECAST_UNCERTAIN;
+  if (unc && uncertainty) {
+    const waveWide = uncertainty.wave_spread_m !== null
+      && uncertainty.wave_spread_m >= unc.wave_spread_m;
+    const gustWide = uncertainty.gust_spread_kt !== null
+      && uncertainty.gust_spread_kt >= unc.gust_spread_kt;
+
+    if (waveWide || gustWide) {
+      const parts = [];
+      if (waveWide) {
+        const r = uncertainty.wave_range_m;
+        parts.push(`wave height ${r ? `${r.min}-${r.max} m` : `spread ${uncertainty.wave_spread_m} m`}`);
+      }
+      if (gustWide) {
+        const r = uncertainty.gust_range_kt;
+        parts.push(`peak gust ${r ? `${r.min}-${r.max} kt` : `spread ${uncertainty.gust_spread_kt} kt`}`);
+      }
+
+      add('FORECAST_UNCERTAIN', unc.severity,
+        `The ${uncertainty.marine_model_count} forecast models disagree materially on ${parts.join(' and ')}. `
+        + 'The rating uses the most pessimistic of them and is held at CAUTION or worse.',
+        {
+          wave_spread_m: uncertainty.wave_spread_m,
+          gust_spread_kt: uncertainty.gust_spread_kt,
+          models: uncertainty.marine_models,
+        },
+        unc.affects);
+    }
+  }
+
   // A brief, extreme gust spike.
   //
   // Ratings are driven by the sustained gust, so this flag is what stops a
@@ -319,8 +355,10 @@ export function rateActivity({ activity, metrics, thresholds, profile }) {
  * `limits` array records every reason a rating was held back, which is what the
  * LLM prompt and the fallback template both quote from.
  */
-export function assess({ metrics, thresholds, profile = 'recreational', alerts = { checked: false } }) {
-  const flags = computeFlags({ metrics, thresholds, alerts });
+export function assess({
+  metrics, thresholds, profile = 'recreational', alerts = { checked: false }, uncertainty = null,
+}) {
+  const flags = computeFlags({ metrics, thresholds, alerts, uncertainty });
   const dq = thresholds.data_quality;
 
   const activities = {};

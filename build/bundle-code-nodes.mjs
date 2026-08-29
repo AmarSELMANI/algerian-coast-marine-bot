@@ -22,11 +22,14 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const root = new URL('../', import.meta.url);
+// Dependency order. `const` declarations do not hoist, so a module must appear
+// before anything whose top-level code reads its constants.
 const SRC_ORDER = [
   'units.js',
   'windows.js',
   'metrics.js',
   'assess.js',
+  'ensemble.js',
   'index.js',
   'render.js',
   'llm-request.js',
@@ -115,9 +118,25 @@ const engine = await buildEngine();
 
 // Fail loudly if the bundle is not valid JavaScript - a syntax error would
 // otherwise surface as a cryptic runtime failure inside n8n.
+// Every entry point the Code nodes call must resolve, or a missing module shows
+// up as a runtime ReferenceError inside n8n rather than a build failure here.
+const REQUIRED = [
+  'buildReport', 'validateLlmOutput', 'renderFallback', 'renderReport',
+  'renderDataUnavailable', 'buildGeminiRequest', 'collapseEnsemble',
+  'mergeByTime', 'escapeHtml', 'localDate', 'botText', 'findLocation',
+];
+
 try {
   // eslint-disable-next-line no-new-func
-  new Function(`${engine}\nreturn typeof buildReport === 'function' && typeof validateLlmOutput === 'function';`)();
+  const missing = new Function(
+    `${engine}\nreturn ${JSON.stringify(REQUIRED)}.filter((n) => typeof eval(n) !== 'function');`,
+  )();
+
+  if (missing.length) {
+    console.error(`Bundled engine is missing: ${missing.join(', ')}`);
+    console.error('Check SRC_ORDER in this file includes every module the Code nodes use.');
+    process.exit(1);
+  }
 } catch (err) {
   console.error('Bundled engine is not valid JavaScript:\n', err.message);
   process.exit(1);

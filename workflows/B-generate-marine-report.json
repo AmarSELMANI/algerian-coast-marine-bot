@@ -14,7 +14,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// @@ENGINE@@\n\n// ── Validate and normalise the request ───────────────────────────────────\n// Everything downstream trusts these values, so anything unrecognised is\n// rejected here rather than being coerced into a plausible-looking default.\n\nconst input = $input.first().json || {};\nconst errors = [];\n\nconst chatId = input.chat_id ?? input.chatId ?? null;\nconst locationId = String(input.location_id ?? '').trim().toLowerCase();\nconst language = ['en', 'fr', 'ar'].includes(input.language) ? input.language : 'en';\nconst profile = ['beginner', 'recreational', 'experienced'].includes(input.activity_profile)\n  ? input.activity_profile\n  : 'recreational';\nconst requestType = input.request_type === 'scheduled' ? 'scheduled' : 'on_demand';\n\nconst location = findLocation(locationId);\nif (!locationId) {\n  errors.push('No location supplied');\n} else if (!location) {\n  errors.push('Unsupported location: ' + locationId);\n}\n\n// Coordinates are re-checked even though they come from our own config: a bad\n// edit would otherwise send the marine API to a point on land and return a\n// report full of nulls.\nif (location) {\n  const { latitude: lat, longitude: lon } = location;\n  if (typeof lat !== 'number' || typeof lon !== 'number' || Number.isNaN(lat) || Number.isNaN(lon)) {\n    errors.push('Location has non-numeric coordinates');\n  } else if (lat < 34 || lat > 38 || lon < -3 || lon > 9) {\n    errors.push('Coordinates fall outside the Algerian coastal bounding box: ' + lat + ',' + lon);\n  }\n}\n\nreturn [{\n  json: {\n    valid: errors.length === 0,\n    errors,\n    chat_id: chatId,\n    location_id: locationId,\n    language,\n    activity_profile: profile,\n    request_type: requestType,\n    forecast_date: localDate(TIMEZONE),\n    timezone: TIMEZONE,\n    location,\n    cache_hours: RUNTIME.cache.hours,\n    api: RUNTIME.api\n  }\n}];"
+        "jsCode": "// @@ENGINE@@\n\n// ── Validate and normalise the request ───────────────────────────────────\n// Everything downstream trusts these values, so anything unrecognised is\n// rejected here rather than being coerced into a plausible-looking default.\n\nconst input = $input.first().json || {};\nconst errors = [];\n\nconst chatId = input.chat_id ?? input.chatId ?? null;\nconst locationId = String(input.location_id ?? '').trim().toLowerCase();\nconst language = ['en', 'fr', 'ar'].includes(input.language) ? input.language : 'en';\nconst profile = ['beginner', 'recreational', 'experienced'].includes(input.activity_profile)\n  ? input.activity_profile\n  : 'recreational';\nconst requestType = input.request_type === 'scheduled' ? 'scheduled' : 'on_demand';\n\nconst location = findLocation(locationId);\nif (!locationId) {\n  errors.push('No location supplied');\n} else if (!location) {\n  errors.push('Unsupported location: ' + locationId);\n}\n\n// Coordinates are re-checked even though they come from our own config: a bad\n// edit would otherwise send the marine API to a point on land and return a\n// report full of nulls.\nif (location) {\n  const { latitude: lat, longitude: lon } = location;\n  if (typeof lat !== 'number' || typeof lon !== 'number' || Number.isNaN(lat) || Number.isNaN(lon)) {\n    errors.push('Location has non-numeric coordinates');\n  } else if (lat < 34 || lat > 38 || lon < -3 || lon > 9) {\n    errors.push('Coordinates fall outside the Algerian coastal bounding box: ' + lat + ',' + lon);\n  }\n}\n\nreturn [{\n  json: {\n    valid: errors.length === 0,\n    errors,\n    chat_id: chatId,\n    location_id: locationId,\n    language,\n    activity_profile: profile,\n    request_type: requestType,\n    forecast_date: localDate(TIMEZONE),\n    timezone: TIMEZONE,\n    location,\n    cache_hours: RUNTIME.cache.hours,\n    api: RUNTIME.api,\n    // Several independent models are queried and combined conservatively;\n    // measured disagreement between them is wider than the rating boundaries\n    // it feeds. See config/runtime.json -> ensemble.\n    marine_models: RUNTIME.ensemble.marine_models.join(','),\n    atmospheric_models: RUNTIME.ensemble.atmospheric_models.join(',')\n  }\n}];"
       },
       "id": "b02-resolve",
       "name": "Resolve Request",
@@ -107,7 +107,8 @@
             { "name": "longitude", "value": "={{ $('Resolve Request').first().json.location.longitude }}" },
             { "name": "timezone", "value": "={{ $('Resolve Request').first().json.timezone }}" },
             { "name": "forecast_days", "value": "={{ $('Resolve Request').first().json.api.forecast_days }}" },
-            { "name": "hourly", "value": "={{ $('Resolve Request').first().json.api.forecast_hourly }}" }
+            { "name": "hourly", "value": "={{ $('Resolve Request').first().json.api.forecast_hourly }}" },
+            { "name": "models", "value": "={{ $('Resolve Request').first().json.atmospheric_models }}" }
           ]
         },
         "options": {
@@ -137,7 +138,8 @@
             { "name": "longitude", "value": "={{ $('Resolve Request').first().json.location.longitude }}" },
             { "name": "timezone", "value": "={{ $('Resolve Request').first().json.timezone }}" },
             { "name": "forecast_days", "value": "={{ $('Resolve Request').first().json.api.forecast_days }}" },
-            { "name": "hourly", "value": "={{ $('Resolve Request').first().json.api.marine_hourly }}" }
+            { "name": "hourly", "value": "={{ $('Resolve Request').first().json.api.marine_hourly }}" },
+            { "name": "models", "value": "={{ $('Resolve Request').first().json.marine_models }}" }
           ]
         },
         "options": {
@@ -154,12 +156,43 @@
       "maxTries": 3,
       "waitBetweenTries": 2000,
       "onError": "continueRegularOutput",
-      "notes": "Open-Meteo marine API — sea state. Separate model from the atmospheric one, so the two series are aligned by timestamp downstream, never by array index."
+      "notes": "Open-Meteo marine API — the wave-model ensemble. Several independent models are requested and combined conservatively downstream, because they disagree by more than the width of a rating band."
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Resolve Request').first().json.api.marine_url }}",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            { "name": "latitude", "value": "={{ $('Resolve Request').first().json.location.latitude }}" },
+            { "name": "longitude", "value": "={{ $('Resolve Request').first().json.location.longitude }}" },
+            { "name": "timezone", "value": "={{ $('Resolve Request').first().json.timezone }}" },
+            { "name": "forecast_days", "value": "={{ $('Resolve Request').first().json.api.forecast_days }}" },
+            { "name": "hourly", "value": "={{ $('Resolve Request').first().json.api.sea_state_hourly }}" }
+          ]
+        },
+        "options": {
+          "timeout": 20000,
+          "response": { "response": { "neverError": true, "responseFormat": "json" } }
+        }
+      },
+      "id": "b08b-seastate",
+      "name": "Fetch Sea State",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-20, 700],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput",
+      "notes": "Sea temperature and currents, deliberately WITHOUT the models parameter. The pinned wave models do not carry these variables, so requesting them together returns nulls and caps swimming at CAUTION every day for no real reason."
     },
     {
       "parameters": {
         "mode": "combine",
         "combineBy": "combineByPosition",
+        "numberInputs": 3,
         "options": {}
       },
       "id": "b09-merge",
@@ -167,11 +200,11 @@
       "type": "n8n-nodes-base.merge",
       "typeVersion": 3,
       "position": [200, 430],
-      "notes": "Waits for both fetches before assessment runs."
+      "notes": "Waits for all three fetches before assessment runs."
     },
     {
       "parameters": {
-        "jsCode": "// @@ENGINE@@\n\n// ── Deterministic assessment ─────────────────────────────────────────────\n// This is where every rating is decided. No LLM is involved and none should\n// ever be added: the model downstream writes prose, nothing more.\n\nconst ctx = $('Resolve Request').first().json;\nconst atmos = $('Fetch Atmospheric').first().json;\nconst marine = $('Fetch Marine').first().json;\n\nconst hasHours = (r) => Boolean(r && r.hourly && Array.isArray(r.hourly.time) && r.hourly.time.length);\n\n// A forecast outage must never fall back to stale data presented as current.\nif (!hasHours(atmos) || !hasHours(marine)) {\n  const missing = [];\n  if (!hasHours(atmos)) missing.push('atmospheric');\n  if (!hasHours(marine)) missing.push('marine');\n\n  return [{\n    json: {\n      ...ctx,\n      available: false,\n      failure_reason: 'forecast_source_unavailable: ' + missing.join(' and '),\n      message_html: renderDataUnavailable(ctx.language, I18N, ctx.location ? ctx.location['name_' + ctx.language] || ctx.location.name_en : null)\n    }\n  }];\n}\n\nconst report = buildReport({\n  forecast: atmos,\n  marine,\n  location: ctx.location,\n  language: ctx.language,\n  profile: ctx.activity_profile,\n  thresholds: THRESHOLDS,\n  timezone: ctx.timezone,\n  date: ctx.forecast_date,\n  alerts: { checked: false }\n});\n\n// Built now so it is ready the moment anything downstream fails.\nconst fallbackMessage = renderFallback(report, I18N);\nconst gemini = buildGeminiRequest(report, {\n  model: RUNTIME.llm.model,\n  temperature: RUNTIME.llm.temperature,\n  maxOutputTokens: RUNTIME.llm.max_output_tokens,\n  thinkingBudget: RUNTIME.llm.thinking_budget\n});\n\nreturn [{\n  json: {\n    ...ctx,\n    available: true,\n    report,\n    fallback_message: fallbackMessage,\n    gemini_endpoint: gemini.endpoint,\n    gemini_body: gemini.body,\n    provider: RUNTIME.llm.provider,\n    model: gemini.model\n  }\n}];"
+        "jsCode": "// @@ENGINE@@\n\n// ── Deterministic assessment ─────────────────────────────────────────────\n// This is where every rating is decided. No LLM is involved and none should\n// ever be added: the model downstream writes prose, nothing more.\n\nconst ctx = $('Resolve Request').first().json;\nconst atmos = $('Fetch Atmospheric').first().json;\nconst marine = $('Fetch Marine').first().json;\n\n// Sea temperature and currents come from a separate, unpinned request - the\n// pinned wave models do not carry them. Treated as optional: losing it degrades\n// swimming to CAUTION rather than failing the whole report.\nlet seaState = null;\ntry {\n  const s = $('Fetch Sea State').first().json;\n  if (s && s.hourly && Array.isArray(s.hourly.time)) seaState = s;\n} catch (err) {\n  seaState = null;\n}\n\nconst hasHours = (r) => Boolean(r && r.hourly && Array.isArray(r.hourly.time) && r.hourly.time.length);\n\n// A forecast outage must never fall back to stale data presented as current.\nif (!hasHours(atmos) || !hasHours(marine)) {\n  const missing = [];\n  if (!hasHours(atmos)) missing.push('atmospheric');\n  if (!hasHours(marine)) missing.push('marine');\n\n  return [{\n    json: {\n      ...ctx,\n      available: false,\n      failure_reason: 'forecast_source_unavailable: ' + missing.join(' and '),\n      message_html: renderDataUnavailable(ctx.language, I18N, ctx.location ? ctx.location['name_' + ctx.language] || ctx.location.name_en : null)\n    }\n  }];\n}\n\nconst report = buildReport({\n  forecast: atmos,\n  marine,\n  location: ctx.location,\n  language: ctx.language,\n  profile: ctx.activity_profile,\n  thresholds: THRESHOLDS,\n  timezone: ctx.timezone,\n  date: ctx.forecast_date,\n  alerts: { checked: false },\n  marineModels: RUNTIME.ensemble.marine_models,\n  atmosphericModels: RUNTIME.ensemble.atmospheric_models,\n  seaState\n});\n\n// Built now so it is ready the moment anything downstream fails.\nconst fallbackMessage = renderFallback(report, I18N);\nconst gemini = buildGeminiRequest(report, {\n  model: RUNTIME.llm.model,\n  temperature: RUNTIME.llm.temperature,\n  maxOutputTokens: RUNTIME.llm.max_output_tokens,\n  thinkingBudget: RUNTIME.llm.thinking_budget\n});\n\nreturn [{\n  json: {\n    ...ctx,\n    available: true,\n    report,\n    fallback_message: fallbackMessage,\n    gemini_endpoint: gemini.endpoint,\n    gemini_body: gemini.body,\n    provider: RUNTIME.llm.provider,\n    model: gemini.model\n  }\n}];"
       },
       "id": "b10-assess",
       "name": "Assess Conditions",
@@ -312,7 +345,8 @@
         [{ "node": "Serve Cached Report", "type": "main", "index": 0 }],
         [
           { "node": "Fetch Atmospheric", "type": "main", "index": 0 },
-          { "node": "Fetch Marine", "type": "main", "index": 0 }
+          { "node": "Fetch Marine", "type": "main", "index": 0 },
+          { "node": "Fetch Sea State", "type": "main", "index": 0 }
         ]
       ]
     },
@@ -321,6 +355,9 @@
     },
     "Fetch Marine": {
       "main": [[{ "node": "Merge Sources", "type": "main", "index": 1 }]]
+    },
+    "Fetch Sea State": {
+      "main": [[{ "node": "Merge Sources", "type": "main", "index": 2 }]]
     },
     "Merge Sources": {
       "main": [[{ "node": "Assess Conditions", "type": "main", "index": 0 }]]

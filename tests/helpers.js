@@ -12,6 +12,26 @@ export async function loadLiveFixture(id = 'algiers') {
   return JSON.parse(await readFile(new URL(`./fixtures/${id}-live.json`, import.meta.url), 'utf8'));
 }
 
+/**
+ * buildReport arguments for a recorded fixture, including the model lists it
+ * was recorded with. Without these the multi-model keys are unrecognised and
+ * every variable reads as missing.
+ */
+export function fixtureArgs(fixture) {
+  const date = fixture.forecast.hourly.time[0].slice(0, 10);
+  return {
+    forecast: fixture.forecast,
+    marine: fixture.marine,
+    seaState: fixture.seaState ?? null,
+    location: fixture.location,
+    thresholds,
+    date,
+    now: new Date(`${date}T06:00:00Z`),
+    marineModels: fixture.models?.marine ?? [],
+    atmosphericModels: fixture.models?.atmospheric ?? [],
+  };
+}
+
 export const DATE = '2026-08-27';
 
 /**

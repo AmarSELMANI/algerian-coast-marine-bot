@@ -27,7 +27,27 @@ const httpNodes = Object.entries(workflows).flatMap(([file, wf]) =>
 
 test('the workflows contain the HTTP nodes we expect', () => {
   const names = httpNodes.map(({ node }) => node.name).sort();
-  assert.deepEqual(names, ['Call Gemini', 'Fetch Atmospheric', 'Fetch Marine']);
+  assert.deepEqual(names, ['Call Gemini', 'Fetch Atmospheric', 'Fetch Marine', 'Fetch Sea State']);
+});
+
+test('the ensemble models are requested, and sea state deliberately is not', () => {
+  const param = (node, name) =>
+    node.parameters.queryParameters?.parameters.find((p) => p.name === name)?.value;
+
+  const marine = httpNodes.find((h) => h.node.name === 'Fetch Marine').node;
+  const atmos = httpNodes.find((h) => h.node.name === 'Fetch Atmospheric').node;
+  const sea = httpNodes.find((h) => h.node.name === 'Fetch Sea State').node;
+
+  assert.ok(param(marine, 'models'), 'the wave request must pin its model ensemble');
+  assert.ok(param(atmos, 'models'), 'the wind request must pin its model ensemble');
+
+  // The wave models carry no sea temperature or currents, so pinning them here
+  // would return nulls and cap swimming at CAUTION every day for nothing.
+  assert.equal(
+    param(sea, 'models'), undefined,
+    'the sea-state request must stay unpinned, or it returns nulls',
+  );
+  assert.match(param(sea, 'hourly'), /sea_state_hourly/);
 });
 
 test('a node that sends a JSON body declares contentType, not just specifyBody', () => {
