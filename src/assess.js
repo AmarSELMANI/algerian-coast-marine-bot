@@ -200,6 +200,19 @@ export function computeFlags({ metrics, thresholds, alerts, uncertainty = null }
     add('THUNDERSTORM_OR_SEVERE_WEATHER', 'high_risk',
       'Thunderstorms are forecast within the window.',
       { weather_codes: severe }, cfg.THUNDERSTORM_OR_SEVERE_WEATHER.affects);
+  } else if (uncertainty?.severe_weather_model_count > 0) {
+    // A minority of models forecast thunderstorms and were outvoted. Outvoted is
+    // not the same as wrong, so this still bars a GOOD rating - it just does not
+    // force AVOID on the strength of one model's convective scheme.
+    const total = uncertainty.atmospheric_model_count ?? 1;
+    add('SEVERE_WEATHER_POSSIBLE', 'caution',
+      `${uncertainty.severe_weather_model_count} of ${total} forecast models show thunderstorms in this window; the others do not.`,
+      {
+        models: uncertainty.severe_weather_models,
+        model_count: uncertainty.severe_weather_model_count,
+        total_models: total,
+      },
+      cfg.THUNDERSTORM_OR_SEVERE_WEATHER.affects);
   }
 
   const heavy = codes.filter((c) => cfg.HEAVY_PRECIPITATION.weather_codes.includes(c));

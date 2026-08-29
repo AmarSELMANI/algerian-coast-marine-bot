@@ -203,6 +203,41 @@ day for a self-inflicted missing-data reason. They now come from a separate
 unpinned request merged by timestamp. A reminder that narrowing a data source
 to improve one variable can quietly remove others.
 
+### 9a. Two bugs the ensemble introduced, and how they surfaced
+
+Neither was caught by 169 passing tests, because both concerned *scope* and
+*semantics* rather than logic. Both appeared the moment `threshold-report.mjs`
+was pointed at the production path — it had been measuring the single-model path
+the bot no longer used, which is its own lesson: **a validation tool that does
+not exercise the production path validates nothing.**
+
+**Disagreement measured over the wrong hours.** `ensembleUncertainty` computed
+spread across the whole three-day fetch, nights included, and compared it to a
+threshold meant for one daytime window. Measured: 11–17 kt whole-fetch versus
+0.4–8.4 kt per reported day. `FORECAST_UNCERTAIN` therefore fired on 18 of 18
+reports and capped every activity at CAUTION. The function's own docstring said
+"for the window being reported" — it was simply never passed a window. A comment
+asserting an intent the code does not implement is worse than no comment.
+
+**Categorical data combined as if ordinal.** `weather_code: 'max'` treats WMO
+codes as a severity scale. They are labels: it ranks snow (71) above heavy rain
+(65). Worse, `max` means any single model wins. `ukmo_seamless` produced 32 of
+the 33 thunderstorm hours across all six sites — `icon_eu` produced none — so
+one model's convective scheme flagged thunderstorms, and forced AVOID, on 12 of
+18 site-days in settled weather. Now a majority vote: 1 of 18.
+
+**The outvoted model is not discarded.** A minority thunderstorm forecast raises
+`SEVERE_WEATHER_POSSIBLE` at caution severity, naming how many models saw it.
+Outvoted is not the same as wrong, so it still bars GOOD — it just no longer
+forces AVOID on one model's word. The first attempt at the vote broke ties
+toward severity, which with three models disagreeing three ways handed every
+split back to the storm and reproduced the original bug exactly; severe weather
+now needs at least half the ensemble behind it.
+
+**Net effect.** AVOID fell from 67–72% of samples to 6–22%. No threshold was
+loosened. The conservatism moved to CAUTION, which is where a genuine trade-off
+belongs, and AVOID went back to meaning something.
+
 ---
 
 ## 10. Telegram HTML rather than MarkdownV2

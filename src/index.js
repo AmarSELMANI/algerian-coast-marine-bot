@@ -48,10 +48,19 @@ export function buildReport({
   const marineEnsemble = seaState
     ? mergeByTime(collapseEnsemble(marine, marineModels), seaState, SEA_STATE_VARIABLES)
     : collapseEnsemble(marine, marineModels);
-  const uncertainty = ensembleUncertainty({ forecast: forecastEnsemble, marine: marineEnsemble });
-
   const windows = selectWindows({
     forecast: forecastEnsemble, marine: marineEnsemble, thresholds, date: forecastDate,
+  });
+
+  // Scoped to the reported day, not the whole fetch. Measuring disagreement over
+  // three days and both nights inflates it several-fold and made the uncertainty
+  // flag fire on every single report - see ensembleUncertainty.
+  const dayWindow = windows.find((w) => w.key === 'day');
+  const uncertainty = ensembleUncertainty({
+    forecast: forecastEnsemble,
+    marine: marineEnsemble,
+    forecastIdx: dayWindow?.forecast_idx ?? null,
+    marineIdx: dayWindow?.marine_idx ?? null,
   });
 
   const windowAssessments = windows.map((window) => {

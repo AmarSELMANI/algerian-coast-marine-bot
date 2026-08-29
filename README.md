@@ -183,6 +183,32 @@ coastline, so it is an outlier rather than a peer. `icon_seamless` returned
 values identical to `icon_eu`; counting one model twice would manufacture
 agreement that isn't there.
 
+**Combining several models introduced two failures of its own**, and both stayed
+invisible until the threshold sweep was pointed at the production path rather
+than the single-model one it had been measuring:
+
+*Disagreement was measured over the wrong hours.* The spread was computed across
+the entire three-day fetch, nights included, then compared against a threshold
+meant for one daytime window. That reads 11–17 kt where the real per-day figure
+is 0.4–8.4 kt, so the uncertainty flag fired on **every single report**, capping
+every activity at CAUTION. A flag that always fires carries no information.
+
+*Weather codes were combined by taking the maximum.* WMO codes are labels that
+happen to be numbers, so `max` ranks snow (71) above heavy rain (65) — and, more
+seriously, lets one model outvote the rest. Across all six sites `ukmo_seamless`
+produced **32 of the 33** forecast thunderstorm hours while `icon_eu` produced
+none. That flagged thunderstorms on 12 of 18 site-days in settled late-August
+weather. A majority vote gives 1 of 18. The dissenting model isn't discarded —
+it raises a caution naming it, which still bars a GOOD rating:
+
+> ⚠️ thunderstorms possible — 1 of 3 forecast models shows thunderstorms in this
+> window; the others do not.
+
+Together those two bugs had the bot rating **AVOID on 67–72% of samples**. After
+the fix: sailing GOOD 6% / CAUTION 89% / AVOID 6%. The conservatism is now
+carried by CAUTION, where it belongs, rather than by an AVOID nobody would read
+twice.
+
 Two further findings:
 
 **Gust spikes are endemic.** The median gust factor across 18 samples was
@@ -198,9 +224,11 @@ comfort floor applied without regard to height marked a glassy 0.3 m day as
 choppy — and because the Mediterranean wind-sea normally runs 3–5 s, it did so
 almost every day.
 
-Together these moved sailing from GOOD 6% / AVOID 22% to GOOD 50% / AVOID 17%
-over the same samples. That matters: **a report that never says yes gets
-ignored, which is a safety failure of its own.**
+Both of these moved sailing from GOOD 6% / AVOID 22% to GOOD 50% / AVOID 17% on
+the single-model path where they were found. That matters: **a report that never
+says yes gets ignored, which is a safety failure of its own** — which is exactly
+why `threshold-report.mjs` warns above 60% AVOID, and exactly how the two
+ensemble bugs above were caught.
 
 Re-run any of this yourself:
 
@@ -223,7 +251,7 @@ node scripts/threshold-report.mjs  # rating distribution across all six sites
 | `build/` | Inlines `src/` + `config/` into the Code nodes. |
 | `sql/` | Schema and a readable copy of every query the workflows run. |
 | `scripts/` | Coordinate check, fixture recorder, local report preview, threshold analysis, push, sanitize. |
-| `tests/` | 127 tests over the engine, the generated Code nodes, and workflow structure. |
+| `tests/` | 175 tests over the engine, the generated Code nodes, and workflow structure. |
 | `docs/` | Setup, threshold rationale, architecture notes. |
 
 ### Why the Code nodes are generated
@@ -240,7 +268,7 @@ suite then runs the *generated* node scripts against a stub of the n8n runtime.
 ## Getting started
 
 ```bash
-npm test                              # 127 tests, no network, no credentials
+npm test                              # 175 tests, no network, no credentials
 node scripts/preview-report.mjs       # render a real report in your terminal
 node scripts/preview-report.mjs --live oran --lang fr
 node scripts/threshold-report.mjs     # rating distribution across all six sites

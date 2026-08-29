@@ -44,7 +44,16 @@ const CONSERVATIVE = {
   ocean_current_velocity: 'max',
   precipitation: 'max',
   precipitation_probability: 'max',
-  weather_code: 'max',
+
+  // Categorical, so neither 'max' nor 'min' is meaningful: WMO codes are labels
+  // that happen to be numbers. 'max' ranks snow (71) above heavy rain (65) and
+  // fog (45) above overcast (3), and - measured here - let a single model's
+  // convective scheme decide the day. Across all six sites, ukmo_seamless
+  // produced 32 of the 33 forecast thunderstorm hours while icon_eu produced
+  // none; under 'max' that flagged thunderstorms on 12 of 18 site-days in
+  // settled late-August weather. A majority vote gives 1 of 18. The dissenting
+  // model is not discarded - it is reported separately as a caution.
+  weather_code: 'vote',
 
   // Lower is worse.
   wave_period: 'min',
@@ -65,6 +74,26 @@ const CONSERVATIVE = {
 
 /** Variables whose model disagreement is worth reporting to the user. */
 const SPREAD_TRACKED = ['wave_height', 'wind_gusts_10m'];
+
+/**
+ * WMO weather codes that mean thunderstorm. Kept here as well as in the
+ * threshold config because the vote needs a severity order, and a tie between
+ * two models must never resolve in favour of the calmer sky.
+ */
+const SEVERE_CODES = new Set([95, 96, 99]);
+
+/** Severity rank for tie-breaking a vote. Higher is worse. */
+function codeSeverity(code) {
+  if (code === null || code === undefined) return -1;
+  if (SEVERE_CODES.has(code)) return 6;
+  if (code >= 71 && code <= 77) return 5;
+  if (code >= 85 && code <= 86) return 5;
+  if (code >= 80 && code <= 82) return 4;
+  if (code >= 61 && code <= 67) return 3;
+  if (code >= 51 && code <= 57) return 2;
+  if (code === 45 || code === 48) return 1;
+  return 0;
+}
 
 /**
  * Splits an Open-Meteo multi-model response into { variable: { model: series } }.
@@ -102,10 +131,48 @@ function combine(series, how) {
     if (!hour.length) { values.push(null); continue; }
     if (how === 'max') values.push(Math.max(...hour));
     else if (how === 'min') values.push(Math.min(...hour));
+    else if (how === 'vote') values.push(vote(hour));
     else values.push(hour[0]);
   }
 
   return { values, models: present.length };
+}
+
+/**
+ * Consensus weather code for one hour.
+ *
+ * Severe weather needs at least half the models behind it. Three models
+ * disagreeing three ways is not a majority for anything, and letting the most
+ * severe code win such a split reproduces the very bug this replaces: one
+ * model's convective scheme deciding the day. A severe forecast that loses the
+ * vote is not discarded - `ensembleUncertainty` reports it, and it still bars a
+ * GOOD rating.
+ *
+ * Among non-severe codes the most-predicted wins, ties going to the worse sky.
+ */
+function vote(hour) {
+  const severe = hour.filter((v) => SEVERE_CODES.has(v));
+  if (severe.length * 2 >= hour.length && severe.length > 0) {
+    return mostCommon(severe);
+  }
+  const rest = hour.filter((v) => !SEVERE_CODES.has(v));
+  return rest.length ? mostCommon(rest) : mostCommon(hour);
+}
+
+/** Most frequent value; ties resolve to the more severe code. */
+function mostCommon(values) {
+  const counts = new Map();
+  for (const v of values) counts.set(v, (counts.get(v) ?? 0) + 1);
+
+  let best = null;
+  let bestCount = -1;
+  for (const [value, count] of counts) {
+    if (count > bestCount || (count === bestCount && codeSeverity(value) > codeSeverity(best))) {
+      best = value;
+      bestCount = count;
+    }
+  }
+  return best;
 }
 
 /** Largest gap between models at any single hour. */
@@ -159,6 +226,13 @@ export function collapseEnsemble(response, models = []) {
       model_count: count,
     };
 
+    // Retained so a minority severe-weather forecast can still be reported.
+    if (variable === 'weather_code') {
+      perVariable[variable].per_model_series = Object.fromEntries(
+        withData.map((m) => [m, perModel[m] ?? []]),
+      );
+    }
+
     if (SPREAD_TRACKED.includes(variable)) {
       perVariable[variable].max_spread = maxSpread(series);
       perVariable[variable].per_model_max = Object.fromEntries(
@@ -166,6 +240,12 @@ export function collapseEnsemble(response, models = []) {
           const vals = (perModel[m] ?? []).filter((v) => v !== null && v !== undefined);
           return [m, vals.length ? Math.max(...vals) : null];
         }),
+      );
+      // Retained so disagreement can be recomputed for the hours actually being
+      // reported. The whole-series figures above span every fetched day and hour,
+      // including nights, which overstates the spread for a single daytime window.
+      perVariable[variable].per_model_series = Object.fromEntries(
+        withData.map((m) => [m, perModel[m] ?? []]),
       );
     }
   }
@@ -191,20 +271,68 @@ export function collapseEnsemble(response, models = []) {
 }
 
 /**
- * Summarises disagreement for the window being reported, in the units the
+ * Disagreement between models over a specific set of hours, in the units the
  * report uses.
  *
  * `wave_spread_m` and `gust_spread_kt` are the numbers the uncertainty flag and
  * the reported ranges are built from.
+ *
+ * SCOPE MATTERS, AND GETTING IT WRONG IS NOT A ROUNDING ERROR. Measured over a
+ * whole three-day fetch including nights, the daytime gust spread at these six
+ * sites reads 11-17 kt; measured over the day actually being reported it is
+ * 0.4-8.4 kt (median 4.6). Against a 10 kt threshold that is the difference
+ * between a flag that never fires and one that fires on every report, caps
+ * every activity at CAUTION, and so carries no information at all.
+ *
+ * Pass the window's index arrays. Without them this falls back to the whole
+ * series, which is only correct when the caller fetched exactly one window.
  */
-export function ensembleUncertainty({ forecast, marine }) {
+export function ensembleUncertainty({ forecast, marine, forecastIdx = null, marineIdx = null }) {
   const KMH_PER_KNOT = 1.852;
 
   const waveVar = marine?.ensemble?.variables?.wave_height;
   const gustVar = forecast?.ensemble?.variables?.wind_gusts_10m;
 
-  const waveModels = waveVar?.per_model_max ?? {};
-  const gustModels = gustVar?.per_model_max ?? {};
+  const scopedMax = (variable, idx) => {
+    const series = variable?.per_model_series;
+    if (!series || !Array.isArray(idx)) return null;
+    const out = {};
+    for (const [model, values] of Object.entries(series)) {
+      const picked = idx.map((i) => values[i]).filter((v) => v !== null && v !== undefined && !Number.isNaN(v));
+      out[model] = picked.length ? Math.max(...picked) : null;
+    }
+    return out;
+  };
+
+  const scopedSpread = (variable, idx) => {
+    const series = variable?.per_model_series;
+    if (!series || !Array.isArray(idx)) return null;
+    const arrays = Object.values(series);
+    if (arrays.length < 2) return null;
+    let worst = 0;
+    for (const i of idx) {
+      const hour = arrays.map((a) => a[i]).filter((v) => v !== null && v !== undefined && !Number.isNaN(v));
+      if (hour.length < 2) continue;
+      worst = Math.max(worst, Math.max(...hour) - Math.min(...hour));
+    }
+    return worst;
+  };
+
+  // Which models forecast a thunderstorm within the window, whether or not the
+  // vote carried it. A minority forecast is real information and must not be
+  // silently outvoted - it is reported as a caution instead of an AVOID.
+  const severeVar = forecast?.ensemble?.variables?.weather_code;
+  const severeModels = [];
+  if (severeVar?.per_model_series && Array.isArray(forecastIdx)) {
+    for (const [model, values] of Object.entries(severeVar.per_model_series)) {
+      if (forecastIdx.some((i) => SEVERE_CODES.has(values[i]))) severeModels.push(model);
+    }
+  }
+
+  const waveModels = scopedMax(waveVar, marineIdx) ?? waveVar?.per_model_max ?? {};
+  const gustModels = scopedMax(gustVar, forecastIdx) ?? gustVar?.per_model_max ?? {};
+  const waveSpread = scopedSpread(waveVar, marineIdx) ?? waveVar?.max_spread ?? null;
+  const gustSpread = scopedSpread(gustVar, forecastIdx) ?? gustVar?.max_spread ?? null;
 
   const gustModelsKt = Object.fromEntries(
     Object.entries(gustModels).map(([m, v]) => [m, v === null ? null : Math.round((v / KMH_PER_KNOT) * 10) / 10]),
@@ -218,14 +346,17 @@ export function ensembleUncertainty({ forecast, marine }) {
     marine_model_count: marine?.ensemble?.model_count ?? 1,
     atmospheric_model_count: forecast?.ensemble?.model_count ?? 1,
 
-    wave_spread_m: round(waveVar?.max_spread ?? null, 2),
-    gust_spread_kt: round(gustVar?.max_spread == null ? null : gustVar.max_spread / KMH_PER_KNOT, 1),
+    wave_spread_m: round(waveSpread, 2),
+    gust_spread_kt: round(gustSpread == null ? null : gustSpread / KMH_PER_KNOT, 1),
 
     wave_range_m: rangeOf(Object.values(waveModels), 2),
     gust_range_kt: rangeOf(Object.values(gustModelsKt), 1),
 
     per_model_wave_max_m: waveModels,
     per_model_gust_max_kt: gustModelsKt,
+
+    severe_weather_models: severeModels.sort(),
+    severe_weather_model_count: severeModels.length,
   };
 }
 

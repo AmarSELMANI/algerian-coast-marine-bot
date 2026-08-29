@@ -27,9 +27,15 @@ const days = Number(flagValue('days', 3));
 const load = (p) => readFile(new URL(p, import.meta.url), 'utf8').then(JSON.parse);
 const thresholds = await load('../config/thresholds.v1.json');
 const cfg = await load('../config/locations.json');
+const runtime = await load('../config/runtime.json');
 
-const FORECAST_HOURLY = 'temperature_2m,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m';
-const MARINE_HOURLY = 'wave_height,wave_direction,wave_period,wind_wave_height,wind_wave_direction,wind_wave_period,swell_wave_height,swell_wave_direction,swell_wave_period,sea_surface_temperature,ocean_current_velocity,ocean_current_direction';
+// Read from runtime.json rather than redeclaring: this script exists to validate
+// what production does, so it must not be able to drift from production's config.
+const FORECAST_HOURLY = runtime.api.forecast_hourly;
+const MARINE_HOURLY = runtime.api.marine_hourly;
+const SEA_STATE_HOURLY = runtime.api.sea_state_hourly;
+const marineModels = runtime.ensemble.marine_models;
+const atmosphericModels = runtime.ensemble.atmospheric_models;
 
 const tally = {};
 const ACTIVITIES = ['sailing', 'fishing_shore', 'fishing_small_boat', 'swimming'];
@@ -41,17 +47,20 @@ const rows = [];
 
 for (const loc of cfg.locations) {
   const tz = encodeURIComponent(cfg.timezone);
-  const [forecast, marine] = await Promise.all([
-    fetch(`https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}&timezone=${tz}&forecast_days=${days}&hourly=${FORECAST_HOURLY}`).then((r) => r.json()),
-    fetch(`https://marine-api.open-meteo.com/v1/marine?latitude=${loc.latitude}&longitude=${loc.longitude}&timezone=${tz}&forecast_days=${days}&hourly=${MARINE_HOURLY}`).then((r) => r.json()),
+  const [forecast, marine, seaState] = await Promise.all([
+    fetch(`https://api.open-meteo.com/v1/forecast?latitude=${loc.latitude}&longitude=${loc.longitude}&timezone=${tz}&forecast_days=${days}&hourly=${FORECAST_HOURLY}&models=${atmosphericModels.join(',')}`).then((r) => r.json()),
+    fetch(`https://marine-api.open-meteo.com/v1/marine?latitude=${loc.latitude}&longitude=${loc.longitude}&timezone=${tz}&forecast_days=${days}&hourly=${MARINE_HOURLY}&models=${marineModels.join(',')}`).then((r) => r.json()),
+    // Unpinned: the pinned wave models carry no sea temperature or currents.
+    fetch(`https://marine-api.open-meteo.com/v1/marine?latitude=${loc.latitude}&longitude=${loc.longitude}&timezone=${tz}&forecast_days=${days}&hourly=${SEA_STATE_HOURLY}`).then((r) => r.json()),
   ]);
 
   const dates = [...new Set(forecast.hourly.time.map((t) => t.slice(0, 10)))].slice(0, days);
 
   for (const date of dates) {
     const report = buildReport({
-      forecast, marine, location: loc, thresholds, profile, date,
+      forecast, marine, seaState, location: loc, thresholds, profile, date,
       now: new Date(`${date}T06:00:00Z`),
+      marineModels, atmosphericModels,
     });
 
     for (const a of ACTIVITIES) tally[a][report.activities[a].rating]++;
@@ -73,6 +82,8 @@ for (const loc of cfg.locations) {
       peak_hours: report.metrics.wind.gust_peak_hours,
       wave_m: report.metrics.waves.max_m,
       period_s: report.metrics.waves.period_mean_s,
+      wave_spread_m: report.uncertainty?.wave_spread_m ?? null,
+      gust_spread_kt: report.uncertainty?.gust_spread_kt ?? null,
     });
   }
 }
@@ -82,14 +93,18 @@ const padL = (s, n) => String(s ?? '-').padStart(n);
 
 console.log(`\nProfile: ${profile}   Thresholds: v${thresholds.version}   Samples: ${rows.length}\n`);
 console.log(`${pad('location', 12)}${pad('date', 12)}${pad('sail', 9)}${pad('swim', 9)}`
-  + `${padL('wind kt', 8)}${padL('gust kt', 8)}${padL('factor', 8)}${padL('pk h', 6)}${padL('wave m', 8)}${padL('per s', 7)}`);
-console.log('─'.repeat(87));
+  + `${padL('wind kt', 8)}${padL('gust kt', 8)}${padL('factor', 8)}${padL('pk h', 6)}${padL('wave m', 8)}${padL('per s', 7)}`
+  + `${padL('~wave', 8)}${padL('~gust', 8)}`);
+console.log('─'.repeat(103));
 
 for (const r of rows) {
   console.log(`${pad(r.location, 12)}${pad(r.date, 12)}${pad(r.sail, 9)}${pad(r.swim, 9)}`
     + `${padL(r.wind_kt, 8)}${padL(r.gust_kt, 8)}${padL(r.gust_factor, 8)}${padL(r.peak_hours, 6)}`
-    + `${padL(r.wave_m, 8)}${padL(r.period_s, 7)}`);
+    + `${padL(r.wave_m, 8)}${padL(r.period_s, 7)}`
+    + `${padL(r.wave_spread_m, 8)}${padL(r.gust_spread_kt, 8)}`);
 }
+console.log('\n  ~wave / ~gust = spread between models (max - min). This is forecast');
+console.log('  uncertainty, not measurement error. Ratings use the pessimistic end.');
 
 console.log('\nRating distribution');
 console.log('─'.repeat(87));

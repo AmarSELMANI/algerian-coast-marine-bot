@@ -6,6 +6,9 @@
 # n8n exports that may still carry instance metadata
 workflows/*.raw.json
 
+# Playwright MCP scratch output (snapshots, console logs, screenshots)
+.playwright-mcp/
+
 # Node
 node_modules/
 npm-debug.log*

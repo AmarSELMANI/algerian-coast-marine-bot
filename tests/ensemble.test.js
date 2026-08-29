@@ -257,6 +257,141 @@ test('the report records which models actually contributed', () => {
   assert.deepEqual(r.sources.atmospheric_models, ['ecmwf_ifs025', 'icon_eu']);
 });
 
+// --- Categorical weather codes ---------------------------------------------
+//
+// Measured against the live API for all six sites: ukmo_seamless produced 32 of
+// the 33 forecast thunderstorm hours, icon_eu produced none. Combining the code
+// by 'max' let that one model flag thunderstorms - and so force AVOID - on 12 of
+// 18 site-days in settled late-August weather. A majority vote gives 1 of 18.
+
+/** Sets one model's weather code for the whole day. */
+function withCodes(response, perModelCode) {
+  const out = { hourly: { ...response.hourly }, hourly_units: response.hourly_units, timezone: response.timezone };
+  for (const [model, code] of Object.entries(perModelCode)) {
+    out.hourly[`weather_code_${model}`] = out.hourly.time.map(() => code);
+  }
+  return out;
+}
+
+test('SAFETY: a minority thunderstorm forecast does not force AVOID on its own', () => {
+  const forecast = withCodes(
+    atmosEnsemble({ icon_eu: 14, ecmwf_ifs025: 15, ukmo_seamless: 13 }),
+    { icon_eu: 1, ecmwf_ifs025: 2, ukmo_seamless: 95 },
+  );
+  const out = collapseEnsemble(forecast, ATMOS);
+
+  // One of three is not a majority, so the combined code is not the storm.
+  assert.ok(![95, 96, 99].includes(out.hourly.weather_code[0]),
+    'one model out of three must not decide the whole ensemble');
+});
+
+test('SAFETY: a majority thunderstorm forecast is still carried through', () => {
+  const forecast = withCodes(
+    atmosEnsemble({ icon_eu: 14, ecmwf_ifs025: 15, ukmo_seamless: 13 }),
+    { icon_eu: 95, ecmwf_ifs025: 95, ukmo_seamless: 1 },
+  );
+  const out = collapseEnsemble(forecast, ATMOS);
+  assert.equal(out.hourly.weather_code[0], 95);
+});
+
+test('SAFETY: an even split on thunderstorms resolves to the storm', () => {
+  const forecast = withCodes(
+    atmosEnsemble({ icon_eu: 14, ecmwf_ifs025: 15 }),
+    { icon_eu: 95, ecmwf_ifs025: 1 },
+  );
+  const out = collapseEnsemble(forecast, ATMOS);
+  assert.equal(out.hourly.weather_code[0], 95);
+});
+
+test('a minority thunderstorm is reported as a caution, never discarded', () => {
+  const r = buildReport({
+    forecast: withCodes(
+      atmosEnsemble({ icon_eu: 14, ecmwf_ifs025: 15, ukmo_seamless: 13 }),
+      { icon_eu: 1, ecmwf_ifs025: 2, ukmo_seamless: 95 },
+    ),
+    marine: marineEnsemble({ ewam: 0.3, gwam: 0.3 }),
+    location: algiers, thresholds, date: DATE, now: NOON,
+    marineModels: MARINE, atmosphericModels: ATMOS,
+  });
+
+  const flag = r.flags.find((f) => f.code === 'SEVERE_WEATHER_POSSIBLE');
+  assert.ok(flag, 'the outvoted model must still surface');
+  assert.equal(flag.severity, 'caution');
+  assert.deepEqual(flag.values.models, ['ukmo_seamless']);
+
+  // Outvoted is not the same as wrong: it must still bar a GOOD rating.
+  assert.notEqual(r.activities.sailing.rating, 'GOOD');
+  assert.notEqual(r.activities.swimming.rating, 'GOOD');
+});
+
+test('weather codes are not ranked numerically', () => {
+  // 71 (snow) is numerically above 65 (heavy rain) but they are labels, not a
+  // scale; 'max' would have picked snow on the Algerian coast in August.
+  const forecast = withCodes(
+    atmosEnsemble({ icon_eu: 14, ecmwf_ifs025: 15, ukmo_seamless: 13 }),
+    { icon_eu: 65, ecmwf_ifs025: 65, ukmo_seamless: 71 },
+  );
+  const out = collapseEnsemble(forecast, ATMOS);
+  assert.equal(out.hourly.weather_code[0], 65, 'the agreed code must win over the numerically larger one');
+});
+
+// --- Uncertainty is scoped to the reported window ---------------------------
+
+test('SAFETY: model disagreement is measured over the reported day only', () => {
+  // Measured over a whole three-day fetch including nights, daytime gust spread
+  // at these sites reads 11-17 kt; over the reported day it is 0.4-8.4 kt.
+  // Against a 10 kt threshold that is a flag that fires always versus one that
+  // discriminates - and a flag that always fires carries no information while
+  // capping every activity at CAUTION.
+  const day = DATE;
+  const next = '2026-08-30';
+  const time = [
+    ...Array.from({ length: 24 }, (_, h) => `${day}T${String(h).padStart(2, '0')}:00`),
+    ...Array.from({ length: 24 }, (_, h) => `${next}T${String(h).padStart(2, '0')}:00`),
+  ];
+
+  const calmThenWild = (calm, wild) => time.map((t) => (t.startsWith(day) ? calm : wild));
+
+  const forecast = {
+    hourly: {
+      time,
+      wind_gusts_10m_icon_eu: calmThenWild(20, 20),
+      wind_gusts_10m_ecmwf_ifs025: calmThenWild(22, 90),
+      wind_speed_10m_icon_eu: time.map(() => 12),
+      wind_speed_10m_ecmwf_ifs025: time.map(() => 12),
+      wind_direction_10m_icon_eu: time.map(() => 20),
+      wind_direction_10m_ecmwf_ifs025: time.map(() => 20),
+      temperature_2m_icon_eu: time.map(() => 26),
+      temperature_2m_ecmwf_ifs025: time.map(() => 26),
+      weather_code_icon_eu: time.map(() => 1),
+      weather_code_ecmwf_ifs025: time.map(() => 1),
+      precipitation_probability_icon_eu: time.map(() => 5),
+      precipitation_probability_ecmwf_ifs025: time.map(() => 5),
+      precipitation_icon_eu: time.map(() => 0),
+      precipitation_ecmwf_ifs025: time.map(() => 0),
+    },
+    hourly_units: {
+      wind_gusts_10m: 'km/h', wind_speed_10m: 'km/h', wind_direction_10m: '°',
+      temperature_2m: '°C', weather_code: 'wmo code',
+      precipitation_probability: '%', precipitation: 'mm',
+    },
+    timezone: 'Africa/Algiers',
+  };
+
+  const r = buildReport({
+    forecast,
+    marine: marineEnsemble({ ewam: 0.3, gwam: 0.3 }, { hours: 48 }),
+    location: algiers, thresholds, date: day, now: NOON,
+    marineModels: MARINE, atmosphericModels: ATMOS,
+  });
+
+  // The 68 km/h disagreement all falls on the following day.
+  assert.ok(r.uncertainty.gust_spread_kt < 3,
+    `spread should reflect ${day} only, got ${r.uncertainty.gust_spread_kt} kt`);
+  assert.ok(!r.flags.some((f) => f.code === 'FORECAST_UNCERTAIN'),
+    'tomorrow\'s disagreement must not raise uncertainty on today\'s report');
+});
+
 test('the configured ensembles exclude the models measurement rejected', () => {
   // gfs_seamless averaged 12.1 kt where the others averaged 20-22 kt across the
   // same six sites - too coarse for this coastline, so an outlier not a peer.
