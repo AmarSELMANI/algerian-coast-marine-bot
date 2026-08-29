@@ -46,25 +46,40 @@ that is stated rather than papered over.
 
 ---
 
-## Results — first run, 130 paired hours
+### One observation per hour
+
+Airports issue a routine METAR each hour, plus a **SPECI** whenever conditions
+change sharply. Counting both would not merely double-count — it would
+double-count *exactly the volatile hours*, weighting the sample toward
+changeable weather.
+
+The first version of this script did that, scoring 130 observations across 82
+hours. Only the report closest to the top of the hour is kept now, which is also
+the instant Open-Meteo's hourly value represents. The corrected numbers below
+barely moved, which says the bias was not distorting the conclusions — but that
+was luck, not method.
+
+---
+
+## Results — first run, 82 paired hours
 
 ### Wind speed
 
 | | |
 |---|---|
-| Mean bias | **−1.6 kt** (the forecast reads slightly low) |
+| Mean bias | **−1.5 kt** (the forecast reads slightly low) |
 | Mean absolute error | **2.5 kt** |
-| Median absolute error | 2.3 kt |
+| Median absolute error | 2.2 kt |
 | Worst single hour | 10.1 kt |
 
 Per site:
 
 ```
-algiers      n= 33   bias -2.2 kt   MAE 2.4 kt
-oran         n= 33   bias -2.5 kt   MAE 2.5 kt
-bejaia       n= 16   bias +0.2 kt   MAE 1.5 kt
-annaba       n= 33   bias -1.3 kt   MAE 3.1 kt
-mostaganem   n= 15   bias -0.8 kt   MAE 2.1 kt
+algiers      n= 17   bias -1.7 kt   MAE 2.2 kt
+oran         n= 17   bias -2.8 kt   MAE 2.8 kt
+bejaia       n= 16   bias +0.4 kt   MAE 1.6 kt
+annaba       n= 17   bias -1.7 kt   MAE 3.4 kt
+mostaganem   n= 15   bias -1.5 kt   MAE 2.5 kt
 ```
 
 **Read this as encouraging but not conclusive.** A 2.5 kt mean error against a
@@ -82,9 +97,9 @@ The forecast's gustiness does not verify.
 Hours where the forecast gust exceeded the forecast mean by 10+ kt
 — large enough that a station would have recorded a real one:
 
-    forecast said so     30 of 130 hours
+    forecast said so     17 of 82 hours
     station recorded      1
-    confirmation rate    3%
+    confirmation rate    6%
 ```
 
 The 10 kt filter matters: METAR only records a gust once it exceeds the mean by
@@ -93,7 +108,7 @@ would mostly be counting gusts too small to register, which would prove nothing.
 Restricting to gusts large enough to be recorded makes it a fair test.
 
 Some of the gap is genuine — airports sit in flat, sheltered terrain and the bot
-forecasts open water. But a 3% confirmation rate is the strongest evidence
+forecasts open water. But a 6% confirmation rate is the strongest evidence
 available that **the gust field runs high on this coast**, and gusts drive most
 of the ratings.
 
@@ -109,7 +124,7 @@ finding is recorded, the conservative treatment stays, and the log accumulates.
 
 ### Direction
 
-Mean absolute error **47°**, median 39°, worst 177°, over 108 hours with wind
+Mean absolute error **46°**, median 39°, worst 177°, over 68 hours with wind
 above 3 kt. That is poor in isolation, though direction is inherently noisy in
 light wind and most of this period was light. The useful signal is negative: a
 gross coordinate or projection error would appear as a large *consistent*

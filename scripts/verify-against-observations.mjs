@@ -159,8 +159,25 @@ for (const p of pairs) {
     });
   });
 
+  // ONE OBSERVATION PER HOUR, AND NOT AN ARBITRARY ONE.
+  //
+  // Airports issue a routine METAR each hour plus a SPECI whenever conditions
+  // change sharply. Bucketing both into the same hour does not merely
+  // double-count - it double-counts exactly the volatile hours, weighting the
+  // sample toward changeable weather and flattering or damning the forecast for
+  // the wrong reason. Keep the report closest to the top of the hour, which is
+  // also the instant Open-Meteo's hourly value represents.
+  const perHour = new Map();
   for (const o of p.station.obs) {
     if (o.wspd === null || o.wspd === undefined) continue;
+    const t = new Date(o.obsTime * 1000);
+    const hour = t.toISOString().slice(0, 13);
+    const offsetMin = Math.abs(t.getUTCMinutes() > 30 ? 60 - t.getUTCMinutes() : t.getUTCMinutes());
+    const held = perHour.get(hour);
+    if (!held || offsetMin < held.offsetMin) perHour.set(hour, { o, offsetMin });
+  }
+
+  for (const { o } of perHour.values()) {
     const hour = new Date(o.obsTime * 1000).toISOString().slice(0, 13);
     const f = byHour.get(hour);
     if (!f) continue;

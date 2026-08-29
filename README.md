@@ -308,7 +308,7 @@ activating the workflows — is in **[docs/setup.md](docs/setup.md)**.
 - **The wind is verified against measurements; the sea is not.** Forecast wind
   scores a 2.5 kt mean absolute error against Algerian coastal METAR
   observations, and the forecast's gustiness does *not* verify — reportable
-  gusts were confirmed 3% of the time. Wave height, period, swell, currents and
+  gusts were confirmed 6% of the time. Wave height, period, swell, currents and
   sea temperature have no public observation on this coast and remain entirely
   unchecked, while driving the swimming rating outright. See
   **[docs/verification.md](docs/verification.md)**.
