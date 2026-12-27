@@ -1,11 +1,17 @@
 # Algerian Coast Marine Weather Bot
 
+[![Tests](https://github.com/AmarSELMANI/algerian-coast-marine-bot/actions/workflows/test.yml/badge.svg)](https://github.com/AmarSELMANI/algerian-coast-marine-bot/actions/workflows/test.yml)
+
+**[Try the live demo](https://amarselmani.github.io/demos/marine-bot/)**: the same rating engine, running in your browser on a live forecast.
+
 A Telegram bot that sends a daily marine outlook for six cities on the Algerian
 Mediterranean coast at 07:00 `Africa/Algiers`, rating conditions for **sailing**,
 **shore fishing**, **small-boat fishing** and **swimming**.
 
 Built on [n8n](https://n8n.io), [Open-Meteo](https://open-meteo.com) and the
 Google Gemini free tier.
+
+![A report for Algiers, with the flags that lowered its ratings](docs/img/telegram-report.webp)
 
 ```
 🌊 Marine outlook — Oran
@@ -314,7 +320,7 @@ activating the workflows — is in **[docs/setup.md](docs/setup.md)**.
   **[docs/verification.md](docs/verification.md)**.
 - **One verification run is a snapshot, taken in settled weather.** The spec
   calls for weeks of comparison before anyone uses this for boating decisions.
-  `npm run verify` appends to a log so that can accumulate; it has not yet.
+  `npm run verify` appends to a log so that can accumulate; it holds two days so far.
 
 **This is a forecast tool, not a safety authority.** It does not replace
 official marine warnings, harbour guidance, lifeguard flags, or your own
